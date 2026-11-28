@@ -52,6 +52,12 @@ pub struct PushResponse {
     pub stock_accepted: Vec<String>,
     #[serde(default)]
     pub releases_accepted: Vec<String>,
+    /// From the Main Counter: the hub version each change / stock key
+    /// landed at (`hub_store::push`), for `ack_push_logged`.
+    #[serde(default)]
+    pub versions: HashMap<String, i64>,
+    #[serde(default)]
+    pub stock_versions: HashMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -94,6 +100,24 @@ pub struct PullPage {
     pub terminals: Vec<RemoteTerminal>,
     #[serde(default)]
     pub business: Option<BusinessName>,
+    /// Set by the Main Counter (`hub_store::pull`): a new one means the hub
+    /// copy was rebuilt and this counter reads everything again.
+    #[serde(default)]
+    pub epoch: Option<String>,
+    /// The Main Counter's election term and how far it has read the cloud.
+    #[serde(default)]
+    pub term: Option<u64>,
+    #[serde(default)]
+    pub up_cursor: Option<i64>,
+    /// The Main Counter this one took over from, and how far it had read it.
+    #[serde(default)]
+    pub parent: Option<HubParent>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct HubParent {
+    pub epoch: String,
+    pub cursor: i64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -260,6 +284,52 @@ pub fn ack_push(conn: &Connection, plan: &PushPlan, response: &PushResponse) -> 
     Ok(done.len())
 }
 
+/// `ack_push` after a push to a Main Counter: first keeps a copy of what it
+/// took, with the hub version it landed at, so it can be sent again if that
+/// Main Counter dies before the one taking over has read it.
+pub fn ack_push_logged(conn: &Connection, plan: &PushPlan, response: &PushResponse, epoch: &str) -> Result<usize, rusqlite::Error> {
+    let mut row_log = conn.prepare(
+        "INSERT INTO sync_acked (kind, entity, row_id, epoch, version)
+         SELECT 'row', entity, row_id, ?2, ?3 FROM sync_outbox WHERE id = ?1 AND kind = 'row'",
+    )?;
+    for id in &response.accepted {
+        let Some(version) = response.versions.get(&id.to_string()) else { continue };
+        for outbox_id in plan.changes.get(id).into_iter().flatten() {
+            row_log.execute(params![outbox_id, epoch, version])?;
+        }
+    }
+    let mut stock_log = conn.prepare(
+        "INSERT INTO sync_acked (kind, entity, row_id, qty, key, epoch, version)
+         SELECT 'stock', 'items', row_id, qty, ?2, ?3, ?4 FROM sync_outbox WHERE id = ?1 AND kind = 'stock'",
+    )?;
+    for key in &response.stock_accepted {
+        let Some(version) = response.stock_versions.get(key) else { continue };
+        for outbox_id in plan.stock.get(key).into_iter().flatten() {
+            stock_log.execute(params![outbox_id, key, epoch, version])?;
+        }
+    }
+    ack_push(conn, plan, response)
+}
+
+/// A Main Counter took over from `old_epoch` after reading it up to
+/// `cursor`: whatever this counter gave the old one after that is queued
+/// again (rows whole; stock under its original key, so nothing counts
+/// twice). Returns how many entries were queued.
+pub fn requeue_after_takeover(conn: &Connection, old_epoch: &str, cursor: i64) -> Result<usize, rusqlite::Error> {
+    let rows = conn.execute(
+        "INSERT INTO sync_outbox (kind, entity, row_id)
+         SELECT DISTINCT 'row', entity, row_id FROM sync_acked WHERE kind = 'row' AND epoch = ?1 AND version > ?2",
+        params![old_epoch, cursor],
+    )?;
+    let stock = conn.execute(
+        "INSERT INTO sync_outbox (kind, entity, row_id, qty, tag)
+         SELECT 'stock', 'items', row_id, qty, key FROM sync_acked WHERE kind = 'stock' AND epoch = ?1 AND version > ?2 ORDER BY id",
+        params![old_epoch, cursor],
+    )?;
+    conn.execute("DELETE FROM sync_acked WHERE epoch = ?1", params![old_epoch])?;
+    Ok(rows + stock)
+}
+
 /// Applies one downloaded page (call inside a transaction).
 pub fn apply_page(conn: &Connection, page: &PullPage) -> Result<ApplyStats, rusqlite::Error> {
     local::set_applying(conn, true)?;
@@ -345,10 +415,25 @@ fn apply_page_inner(conn: &Connection, page: &PullPage) -> Result<ApplyStats, ru
         conn.execute("UPDATE sync_state SET business_name = ?1 WHERE id = 1", params![business.name])?;
     }
     conn.execute("UPDATE sync_state SET cursor = ?1 WHERE id = 1", params![page.cursor])?;
+    if let Some(term) = page.term {
+        conn.execute("UPDATE sync_state SET hub_data_term = ?1 WHERE id = 1", params![term as i64])?;
+    }
+    if let Some(up) = page.up_cursor {
+        conn.execute("UPDATE sync_state SET hub_up_cursor = ?1 WHERE id = 1", params![up])?;
+    }
     Ok(stats)
 }
 
 fn apply_change(conn: &Connection, change: &RemoteChange) -> Result<Applied, ApplyError> {
+    if change.entity == super::quota::ENTITY {
+        // A counter's stock share from the Main Counter: not a table row.
+        if let Some(gid) = change.data.as_ref().map(|d| super::quota::apply_share(conn, d)).transpose()?.flatten() {
+            if let Some(id) = codec::local_id(conn, spec::ITEMS, &gid)? {
+                local::recompute_stock(conn, id)?;
+            }
+        }
+        return Ok(Applied::Ignored);
+    }
     let Some(table) = spec::find(&change.entity) else {
         return Ok(Applied::Ignored); // a table a newer counter shares: not ours yet
     };
@@ -517,6 +602,10 @@ pub fn replace_with_staged(conn: &Connection, last: &PullPage) -> Result<ApplySt
         more: false,
         terminals: last.terminals.clone(),
         business: last.business.clone(),
+        epoch: last.epoch.clone(),
+        term: last.term,
+        up_cursor: last.up_cursor,
+        parent: last.parent.clone(),
     };
     let stats = apply_page_inner(conn, &page)?;
     local::set_applying(conn, false)?;
@@ -601,6 +690,7 @@ pub fn sweep_stale_reservations(conn: &Connection) -> Result<(), rusqlite::Error
     for key in keys {
         release_reservation(conn, &key)?;
     }
+    conn.execute("DELETE FROM sync_acked WHERE acked_at < datetime('now', 'localtime', '-1 day')", [])?;
     // Finished reservations are only needed while their deltas wait to be sent.
     conn.execute(
         "DELETE FROM sync_reservations WHERE status IN ('used', 'failed', 'offline')
@@ -614,7 +704,7 @@ pub fn sweep_stale_reservations(conn: &Connection) -> Result<(), rusqlite::Error
 /// The (item gid, qty) lines of a cart, merged per item, for a reservation.
 pub fn reservation_lines(conn: &Connection, lines: &[(i64, f64)]) -> Result<Vec<(String, f64)>, rusqlite::Error> {
     let mut merged: BTreeMap<String, f64> = BTreeMap::new();
-    for (item_id, qty) in lines {
+    for (item_id, qty) in &crate::db::deals::expand_stock_lines(conn, lines)? {
         if let Some(gid) = conn
             .query_row("SELECT gid FROM items WHERE id = ?1 AND is_service = 0", params![item_id], |row| row.get::<_, Option<String>>(0))
             .optional()?

@@ -28,6 +28,35 @@ export interface CartEntry {
   toppingCategoryId: number | null;
   /** Copied from `Item` — this line is itself a topping. */
   isTopping: boolean;
+  /** The item's price before its own discount; equals `priceMinor` when it
+   * has none. `priceMinor` is what is charged (`Item.sellPriceMinor`). */
+  listPriceMinor: number;
+  /** The item's own discount (0 = none), shown as "applied" on the line. */
+  discountPercent: number;
+  /** Copied from `Item` — the line is a deal (bundle). */
+  isDeal: boolean;
+}
+
+/** A new cart line for `item` at `qty`, charged at its discounted price —
+ * the same `sell_price_minor` the server bills. */
+function newEntry(item: Item, qty: number): CartEntry {
+  return {
+    itemId: item.id,
+    name: item.name,
+    barcode: item.barcode,
+    priceMinor: item.sellPriceMinor,
+    listPriceMinor: item.priceMinor,
+    discountPercent: item.discountPercent,
+    isDeal: item.isDeal,
+    stockQty: item.stockQty,
+    imagePath: item.imagePath,
+    qty,
+    notes: "",
+    soldByAmount: item.soldByAmount,
+    unit: item.unit,
+    toppingCategoryId: item.toppingCategoryId,
+    isTopping: item.isTopping,
+  };
 }
 
 /** The smallest a line's qty may ever clamp down to — 1 whole unit for a
@@ -239,25 +268,12 @@ export const useBillingStore = create<BillingState>((set) => ({
         return { cart: { ...state.cart, [item.id]: { ...existing, qty } } };
       }
 
-      const entry: CartEntry = {
-        itemId: item.id,
-        name: item.name,
-        barcode: item.barcode,
-        priceMinor: item.priceMinor,
-        stockQty: item.stockQty,
-        imagePath: item.imagePath,
-        // A soldByAmount item starts at 0, not 1 — the card's single "Add
-        // to Cart" button just puts it on the ticket; the cashier then
-        // selects the line and presses Enter to type the actual amount
-        // (see `useFastBillingHotkeys`/`ItemAmountEntryModal`). A plain
-        // per-piece item still starts at 1, same as always.
-        qty: item.soldByAmount ? 0 : 1,
-        notes: "",
-        soldByAmount: item.soldByAmount,
-        unit: item.unit,
-        toppingCategoryId: item.toppingCategoryId,
-        isTopping: item.isTopping,
-      };
+      // A soldByAmount item starts at 0, not 1 — the card's single "Add
+      // to Cart" button just puts it on the ticket; the cashier then
+      // selects the line and presses Enter to type the actual amount
+      // (see `useFastBillingHotkeys`/`ItemAmountEntryModal`). A plain
+      // per-piece item still starts at 1, same as always.
+      const entry = newEntry(item, item.soldByAmount ? 0 : 1);
       return {
         cart: { ...state.cart, [item.id]: entry },
         cartOrder: [...state.cartOrder, item.id],
@@ -271,7 +287,7 @@ export const useBillingStore = create<BillingState>((set) => ({
   },
 
   addItemByAmount: (item, amountMinor) => {
-    if (!item.soldByAmount || item.priceMinor <= 0 || amountMinor <= 0 || item.stockQty <= 0) return;
+    if (!item.soldByAmount || item.sellPriceMinor <= 0 || amountMinor <= 0 || item.stockQty <= 0) return;
 
     // Deliberately NOT rounded. The server charges `round(price × qty)`
     // (see `db::sales::create_sale`), so any rounding of qty here lands
@@ -287,7 +303,7 @@ export const useBillingStore = create<BillingState>((set) => ({
     // and `printer::layout::format_qty` still show 2dp — and `sale_items.qty`
     // / `items.stock_qty` are both REAL, so the exact figure survives
     // storage and the stock decrement.
-    const rawQty = amountMinor / item.priceMinor;
+    const rawQty = amountMinor / item.sellPriceMinor;
     const qty = Math.min(rawQty, item.stockQty);
 
     set((state) => {
@@ -299,20 +315,7 @@ export const useBillingStore = create<BillingState>((set) => ({
         return { cart: { ...state.cart, [item.id]: { ...existing, qty } } };
       }
 
-      const entry: CartEntry = {
-        itemId: item.id,
-        name: item.name,
-        barcode: item.barcode,
-        priceMinor: item.priceMinor,
-        stockQty: item.stockQty,
-        imagePath: item.imagePath,
-        qty,
-        notes: "",
-        soldByAmount: item.soldByAmount,
-        unit: item.unit,
-        toppingCategoryId: item.toppingCategoryId,
-        isTopping: item.isTopping,
-      };
+      const entry = newEntry(item, qty);
       return {
         cart: { ...state.cart, [item.id]: entry },
         cartOrder: [...state.cartOrder, item.id],
@@ -327,22 +330,9 @@ export const useBillingStore = create<BillingState>((set) => ({
       const next = Math.min((existing?.qty ?? 0) + qty, item.stockQty);
       const entry: CartEntry = existing
         ? { ...existing, qty: next, soldByAmount: existing.soldByAmount || !Number.isInteger(next) }
-        : {
-            itemId: item.id,
-            name: item.name,
-            barcode: item.barcode,
-            priceMinor: item.priceMinor,
-            stockQty: item.stockQty,
-            imagePath: item.imagePath,
-            qty: next,
-            notes: "",
-            // A weighed line is fractional even for an item not set up as
-            // sold-by-amount, and must stay editable as one.
-            soldByAmount: item.soldByAmount || !Number.isInteger(next),
-            unit: item.unit,
-            toppingCategoryId: item.toppingCategoryId,
-            isTopping: item.isTopping,
-          };
+        : // A weighed line is fractional even for an item not set up as
+          // sold-by-amount, and must stay editable as one.
+          { ...newEntry(item, next), soldByAmount: item.soldByAmount || !Number.isInteger(next) };
       return {
         cart: { ...state.cart, [item.id]: entry },
         cartOrder: existing ? state.cartOrder : [...state.cartOrder, item.id],
@@ -460,21 +450,11 @@ export const useBillingStore = create<BillingState>((set) => ({
       const item = resolveItem(line.itemId);
       if (!item) continue; // item was deleted since the cart was parked
       cart[line.itemId] = {
-        itemId: line.itemId,
-        name: item.name,
-        barcode: item.barcode,
-        priceMinor: item.priceMinor,
-        stockQty: item.stockQty,
-        imagePath: item.imagePath,
-        qty: Math.min(line.qty, Math.max(item.stockQty, item.soldByAmount ? 0.01 : 1)),
+        ...newEntry(item, Math.min(line.qty, Math.max(item.stockQty, item.soldByAmount ? 0.01 : 1))),
         // A parked table order doesn't carry per-line notes today (see
         // `ParkedCartLine` on the Rust side) — resuming one just starts
         // each line with no note. A resumed order's lines keep theirs.
         notes: line.notes ?? "",
-        soldByAmount: item.soldByAmount,
-        unit: item.unit,
-        toppingCategoryId: item.toppingCategoryId,
-        isTopping: item.isTopping,
       };
       cartOrder.push(line.itemId);
     }

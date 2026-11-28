@@ -33,6 +33,11 @@ export function syncWorkspaceNow(): Promise<WorkspaceInfo> {
   return call<WorkspaceInfo>("workspace_sync_now");
 }
 
+/** Makes this counter the shop's Main Counter for Wi-Fi sync, or ends Wi-Fi sync. */
+export function setMainCounter(on: boolean): Promise<WorkspaceInfo> {
+  return call<WorkspaceInfo>("workspace_set_main", { on });
+}
+
 export function dismissWorkspaceIssue(id: number): Promise<WorkspaceInfo> {
   return call<WorkspaceInfo>("workspace_dismiss_issue", { id });
 }

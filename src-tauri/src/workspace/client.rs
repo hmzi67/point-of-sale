@@ -20,6 +20,10 @@ pub enum WsError {
     /// No answer (offline, timeout, TLS). Everything stays queued.
     #[error("Could not reach the server ({0})")]
     Offline(String),
+    /// The Main Counter is there but answered too slowly (busy). Not the same
+    /// as offline: a sale retries rather than selling unchecked.
+    #[error("The Main Counter answered too slowly ({0})")]
+    Slow(String),
     /// A deliberate refusal; `code` is the server's machine-readable reason.
     #[error("{message}")]
     Refused { status: u16, code: String, message: String },
@@ -233,4 +237,181 @@ pub async fn media_fetch(token: &str, name: &str) -> Result<Option<Vec<u8>>, WsE
         }
         status => Err(WsError::Server(format!("HTTP {status}"))),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Wi-Fi sync: the same calls, answered by the shop's Main Counter
+// (`hub_server`) instead of the cloud. Bodies are sealed (`lan_crypto`).
+// ---------------------------------------------------------------------------
+
+use super::lan_crypto::{request_aad, response_aad, LanKey};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+
+/// Where the Main Counter is, and how to talk to it.
+pub struct HubLink {
+    /// `ip:port`
+    pub addr: String,
+    pub key: LanKey,
+    /// This counter's install id.
+    pub from: String,
+}
+
+/// Plain HTTP on the shop network: no proxy (a system proxy cannot reach a
+/// LAN address), short connects.
+fn lan_client() -> Result<&'static reqwest::Client, WsError> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            // reqwest needs a crypto provider even for plain HTTP; the same
+            // one `license::client` installs (a second install is a no-op).
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(Duration::from_millis(800))
+                .user_agent(concat!("Diwan/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| WsError::Server(e.clone()))
+}
+
+/// One sealed request to the Main Counter.
+pub async fn hub_call(link: &HubLink, path: &str, body: &Value, timeout: Duration) -> Result<Value, WsError> {
+    let timestamp = chrono::Utc::now().timestamp();
+    let (nonce, sealed) = link.key.seal(&request_aad(path, &link.from, timestamp), body.to_string().as_bytes());
+    let response = lan_client()?
+        .post(format!("http://{}{path}", link.addr))
+        .header("X-Diwan-From", &link.from)
+        .header("X-Diwan-Ts", timestamp.to_string())
+        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+        .timeout(timeout)
+        .body(sealed)
+        .send()
+        .await
+        .map_err(|e| if e.is_timeout() && !e.is_connect() { WsError::Slow(transport_error(e)) } else { WsError::Offline(transport_error(e)) })?;
+    let status = response.status().as_u16();
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| if e.is_timeout() { WsError::Slow(e.without_url().to_string()) } else { WsError::Offline(e.without_url().to_string()) })?;
+    if status == 401 {
+        return Err(WsError::Refused {
+            status,
+            code: "other_business".into(),
+            message: "The Main Counter did not accept this counter. Both must use the same licence (and the same clock time, give or take 15 minutes).".into(),
+        });
+    }
+    let Some((_, plain)) = link.key.open(&response_aad(&nonce), &bytes) else {
+        return Err(WsError::Server(format!("the Main Counter answered HTTP {status} without a valid seal")));
+    };
+    let value: Value = serde_json::from_slice(&plain).map_err(|e| WsError::Server(format!("bad JSON: {e}")))?;
+    if status == 200 {
+        return Ok(value);
+    }
+    let message = value["error"].as_str().unwrap_or("The Main Counter refused the request").to_string();
+    let code = value["code"].as_str().unwrap_or_default().to_string();
+    if status >= 500 {
+        return Err(WsError::Server(message));
+    }
+    Err(WsError::Refused { status, code, message })
+}
+
+fn decode<T: DeserializeOwned>(value: Value) -> Result<T, WsError> {
+    serde_json::from_value(value).map_err(|e| WsError::Server(format!("bad answer: {e}")))
+}
+
+/// Who answers a sync: the cloud (with this counter's token) or the Main Counter.
+pub enum Target<'a> {
+    Cloud(&'a str),
+    Hub(&'a HubLink),
+}
+
+impl Target<'_> {
+    pub async fn push(&self, body: &Value) -> Result<PushResponse, WsError> {
+        match self {
+            Target::Cloud(token) => push(token, body).await,
+            Target::Hub(link) => decode(hub_call(link, "/push", body, Duration::from_secs(30)).await?),
+        }
+    }
+
+    pub async fn pull(&self, since: i64, limit: i64, pending: i64, last_error: Option<&str>) -> Result<PullPage, WsError> {
+        match self {
+            Target::Cloud(token) => pull_reporting(token, since, limit, pending, last_error).await,
+            Target::Hub(link) => decode(hub_call(link, "/pull", &json!({ "since": since, "limit": limit }), Duration::from_secs(30)).await?),
+        }
+    }
+
+    /// The cloud gets its usual 4 s. The Main Counter: an unreachable one
+    /// fails at once (the sale is recorded offline); a busy one (many
+    /// counters at the same moment) is asked again with the same key, which
+    /// is safe — a key is taken once — for up to ~5 s, so a sale is never
+    /// recorded unchecked just because the Main Counter was slow.
+    pub async fn reserve(&self, key: &str, lines: &[(String, f64)]) -> Result<Reservation, WsError> {
+        match self {
+            Target::Cloud(token) => reserve(token, key, lines).await,
+            Target::Hub(link) => {
+                let lines: Vec<Value> = lines.iter().map(|(gid, qty)| json!({ "item_gid": gid, "qty": qty })).collect();
+                let body = json!({ "key": key, "lines": lines });
+                let mut last = WsError::Offline("no answer".into());
+                for wait_ms in [1500, 1500, 2000] {
+                    match hub_call(link, "/reserve", &body, Duration::from_millis(wait_ms)).await {
+                        Ok(answer) => return decode(answer),
+                        Err(e @ WsError::Slow(_)) => last = e,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Err(WsError::Offline(last.to_string()))
+            }
+        }
+    }
+
+    pub async fn media_missing(&self, names: &[String]) -> Result<Vec<String>, WsError> {
+        match self {
+            Target::Cloud(token) => media_missing(token, names).await,
+            Target::Hub(link) => {
+                let check: MediaCheck = decode(hub_call(link, "/media/missing", &json!({ "names": names }), Duration::from_secs(10)).await?)?;
+                Ok(check.missing)
+            }
+        }
+    }
+
+    pub async fn media_upload(&self, name: &str, bytes: Vec<u8>) -> Result<(), WsError> {
+        match self {
+            Target::Cloud(token) => media_upload(token, name, bytes).await,
+            Target::Hub(link) => {
+                hub_call(link, "/media/upload", &json!({ "name": name, "data": BASE64.encode(bytes) }), Duration::from_secs(60)).await?;
+                Ok(())
+            }
+        }
+    }
+
+    pub async fn media_fetch(&self, name: &str) -> Result<Option<Vec<u8>>, WsError> {
+        match self {
+            Target::Cloud(token) => media_fetch(token, name).await,
+            Target::Hub(link) => {
+                let answer = hub_call(link, "/media/fetch", &json!({ "name": name }), Duration::from_secs(60)).await?;
+                Ok(answer["data"].as_str().and_then(|d| BASE64.decode(d).ok()))
+            }
+        }
+    }
+}
+
+/// What the Main Counter says about itself.
+#[derive(Debug, Clone, Deserialize)]
+pub struct HubHello {
+    pub install: String,
+    #[serde(default)]
+    pub main: bool,
+    #[serde(default)]
+    pub epoch: Option<String>,
+    #[serde(default)]
+    pub term: u64,
+    #[serde(default)]
+    pub parent: Option<super::engine::HubParent>,
+}
+
+pub async fn hub_hello(link: &HubLink, timeout: Duration) -> Result<HubHello, WsError> {
+    decode(hub_call(link, "/hello", &json!({}), timeout).await?)
 }

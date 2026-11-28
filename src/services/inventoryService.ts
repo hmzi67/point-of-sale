@@ -1,8 +1,24 @@
-import type { Catalog, Category, DeleteOutcome, Item, ItemInput, ItemQuery, ImportSummary } from "../types";
+import type { Catalog, Category, Deal, DealInput, DeleteOutcome, Item, ItemInput, ItemQuery, ImportSummary } from "../types";
 import { call } from "./tauriClient";
 
 export function getItems(query: ItemQuery = {}): Promise<Item[]> {
   return call<Item[]>("inventory_get_items", { query });
+}
+
+/** Every sellable item, for resolving a held or parked cart. Unlike `getItems({})`
+ * it keeps active items in an archived category — outside items live there. */
+export async function getCartItems(): Promise<Item[]> {
+  return (await getItems({ includeInactive: true })).filter((item) => item.isActive);
+}
+
+/** Every deal with what it contains. Removing one is `deleteItem`. */
+export function listDeals(includeInactive = false): Promise<Deal[]> {
+  return call<Deal[]>("deals_list", { includeInactive });
+}
+
+/** Creates (`id` null) or replaces a deal and its contents. */
+export function saveDeal(id: number | null, input: DealInput): Promise<Deal> {
+  return call<Deal>("deals_save", { id, input });
 }
 
 export function addItem(input: ItemInput): Promise<Item> {

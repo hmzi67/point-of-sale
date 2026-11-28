@@ -364,6 +364,116 @@ CREATE TABLE IF NOT EXISTS sync_staging_stock (
     qty      REAL NOT NULL
 );
 
+-- ---------------------------------------------------------------------------
+-- Wi-Fi sync: the Main Counter's copy of the business (`workspace::hub_store`).
+-- Only the counter named in `app_config.lan_hub` fills these; the other
+-- counters sync with it over the shop network, and it keeps the cloud up to
+-- date whenever it has internet. Same rules as the cloud's sync_rows /
+-- sync_stock / stock_ledger.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS sync_hub_meta (
+    id        INTEGER PRIMARY KEY CHECK (id = 1),
+    -- Renewed whenever the hub copy is rebuilt: a counter that sees a new
+    -- epoch reads everything again.
+    epoch     TEXT    NOT NULL,
+    version   INTEGER NOT NULL DEFAULT 0,
+    -- How far this hub has read the cloud.
+    up_cursor INTEGER NOT NULL DEFAULT 0,
+    up_seq    INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sync_hub_rows (
+    entity    TEXT    NOT NULL,
+    gid       TEXT    NOT NULL,
+    data      TEXT,
+    deleted   INTEGER NOT NULL DEFAULT 0,
+    version   INTEGER NOT NULL,
+    -- Waiting to go to the cloud: '*' the whole row, else ",field,field,".
+    up_fields TEXT,
+    up_seq    INTEGER,
+    PRIMARY KEY (entity, gid)
+);
+CREATE INDEX IF NOT EXISTS idx_sync_hub_rows_version ON sync_hub_rows (version);
+CREATE INDEX IF NOT EXISTS idx_sync_hub_rows_up ON sync_hub_rows (up_seq) WHERE up_seq IS NOT NULL;
+CREATE TABLE IF NOT EXISTS sync_hub_stock (
+    item_gid TEXT    PRIMARY KEY,
+    qty      REAL    NOT NULL,
+    version  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sync_hub_stock_version ON sync_hub_stock (version);
+-- Every stock change once, by key (a replayed key is a no-op).
+CREATE TABLE IF NOT EXISTS sync_hub_ledger (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    key      TEXT    NOT NULL,
+    item_gid TEXT    NOT NULL,
+    qty      REAL    NOT NULL,
+    up_acked INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (key, item_gid)
+);
+CREATE INDEX IF NOT EXISTS idx_sync_hub_ledger_up ON sync_hub_ledger (up_acked, item_gid);
+-- What this counter's pushes to the Main Counter carried, and the hub
+-- version they landed at, kept a day. If that Main Counter dies and another
+-- takes over (`election`), whatever landed after the new one last read the
+-- old one is sent again (`engine::requeue_after_takeover`); keys make the
+-- stock part safe to resend.
+CREATE TABLE IF NOT EXISTS sync_acked (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind     TEXT    NOT NULL CHECK (kind IN ('row', 'stock')),
+    entity   TEXT,
+    row_id   INTEGER,
+    qty      REAL,
+    key      TEXT,
+    epoch    TEXT    NOT NULL,
+    version  INTEGER NOT NULL,
+    acked_at TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_sync_acked_epoch ON sync_acked (epoch, version);
+-- Stock quotas (`workspace::quota`): for an item set to "sell only this
+-- counter's share", the Main Counter shares the stock out ahead of time, so
+-- a counter cut off from it can still sell — but only its share, never more
+-- than exists. Every figure is a running total that only grows (granted by
+-- the Main Counter; taken = sold from the share or given back by the
+-- counter), so the two sides can never disagree about what is left.
+CREATE TABLE IF NOT EXISTS sync_hub_quota (
+    item_gid TEXT NOT NULL,
+    install  TEXT NOT NULL,
+    granted  REAL NOT NULL DEFAULT 0,
+    taken    REAL NOT NULL DEFAULT 0,
+    target   REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (item_gid, install)
+);
+-- When the Main Counter last heard from each counter (who gets a share).
+CREATE TABLE IF NOT EXISTS sync_hub_seen (
+    install TEXT    PRIMARY KEY,
+    at      INTEGER NOT NULL
+);
+-- Every counter's share as the Main Counter last said (a new Main Counter
+-- rebuilds its quotas from this).
+CREATE TABLE IF NOT EXISTS sync_quota_all (
+    item_gid TEXT NOT NULL,
+    install  TEXT NOT NULL,
+    granted  REAL NOT NULL DEFAULT 0,
+    taken    REAL NOT NULL DEFAULT 0,
+    target   REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (item_gid, install)
+);
+-- What this counter took from its own share (sold or gave back), counted
+-- here at once, before the Main Counter hears of it.
+CREATE TABLE IF NOT EXISTS sync_quota_local (
+    item_gid TEXT PRIMARY KEY,
+    taken    REAL NOT NULL DEFAULT 0
+);
+-- Quota a sale will take, between `reserve_for_sale` and `record_sale`.
+CREATE TABLE IF NOT EXISTS sync_quota_pending (
+    key      TEXT    NOT NULL,
+    item_id  INTEGER NOT NULL,
+    qty      REAL    NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_hub_reservations (
+    key      TEXT    PRIMARY KEY,
+    lines    TEXT    NOT NULL,
+    released INTEGER NOT NULL DEFAULT 0
+);
+
 -- ###########################################################################
 -- Phase 2 — operational schema
 -- ###########################################################################
@@ -1100,6 +1210,24 @@ CREATE TABLE IF NOT EXISTS stock_take_lines (
 );
 
 CREATE INDEX IF NOT EXISTS idx_stock_take_lines_take ON stock_take_lines (stock_take_id);
+
+-- ---------------------------------------------------------------------------
+-- Deals: a deal is an ordinary item (`items.is_deal = 1`, and a service so it
+-- holds no stock of its own) priced as one line; these rows are what it is
+-- made of. Selling or refunding a deal moves its components' stock (see
+-- `db::deals`). No UNIQUE (deal_id, item_id): `deals::save_deal` keeps one
+-- row per component, and a UNIQUE could refuse a synced row from another
+-- counter's edit.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS deal_items (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    deal_id INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES items (id) ON DELETE RESTRICT,
+    qty     REAL    NOT NULL CHECK (qty > 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_deal_items_deal ON deal_items (deal_id);
+CREATE INDEX IF NOT EXISTS idx_deal_items_item ON deal_items (item_id);
 
 -- ---------------------------------------------------------------------------
 -- Catalog of the business, managed from the web dashboard and shared by every

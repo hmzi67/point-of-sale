@@ -15,6 +15,10 @@ export interface TableSummary {
   openOrderId: number | null;
   /** The floor or area it stands in ("Main hall"), if the shop uses them. */
   floor: string | null;
+  /** The restaurant order open on this table, if any. A table takes one
+   * order at a time: picking it resumes that order instead of starting one. */
+  activeOrderId: number | null;
+  activeOrderNo: number | null;
 }
 
 export interface ParkedCartLine {

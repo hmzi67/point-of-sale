@@ -273,6 +273,9 @@ pub enum OrderError {
     TableOnlyForDineIn,
     #[error("Table not found")]
     TableNotFound,
+    /// One open order per table: the existing one is edited, never doubled.
+    #[error("{0} already has order #{1}. Resume it from Active Orders to add or change items.")]
+    TableHasOrder(String, i64),
     #[error("No items given")]
     NoLines,
     #[error("Quantity must be more than zero")]
@@ -358,6 +361,7 @@ pub fn create_order(
         return get_order(tx, id);
     }
     let d = resolve_details(tx, order_type, table_id, delivery)?;
+    refuse_busy_table(tx, table_id, None)?;
 
     // Resolve shift: use explicitly passed shift_id, or look for open shift for user / store
     let effective_shift_id = match shift_id {
@@ -429,6 +433,33 @@ pub fn create_order(
         tx.execute("UPDATE tables SET status = 'occupied' WHERE id = ?1", params![table])?;
     }
     get_order(tx, order_id)
+}
+
+/// The table's name and the number of its open order (not cancelled, not
+/// completed) other than `except_order_id`, if it has one.
+pub fn open_order_on_table(
+    conn: &Connection,
+    table_id: i64,
+    except_order_id: Option<i64>,
+) -> Result<Option<(String, i64)>, rusqlite::Error> {
+    conn.query_row(
+        "SELECT t.name, o.order_no FROM orders o JOIN tables t ON t.id = o.table_id
+          WHERE o.table_id = ?1 AND o.status <> 'cancelled' AND o.completed_at IS NULL
+            AND (?2 IS NULL OR o.id <> ?2)
+          ORDER BY o.id LIMIT 1",
+        params![table_id, except_order_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+}
+
+fn refuse_busy_table(conn: &Connection, table_id: Option<i64>, except_order_id: Option<i64>) -> Result<(), OrderError> {
+    if let Some(table_id) = table_id {
+        if let Some((table, order_no)) = open_order_on_table(conn, table_id, except_order_id)? {
+            return Err(OrderError::TableHasOrder(table, order_no));
+        }
+    }
+    Ok(())
 }
 
 /// Checks an order type against its table and delivery details, and fills in
@@ -647,9 +678,9 @@ pub fn add_lines(
 fn insert_line(tx: &Transaction, order_id: i64, line: &NewLine, user_id: Option<i64>) -> Result<(), OrderError> {
     let (name, price_minor, is_active): (String, i64, i64) = tx
         .query_row(
-            "SELECT name, price_minor, is_active FROM items WHERE id = ?1",
+            "SELECT name, price_minor, is_active, discount_percent FROM items WHERE id = ?1",
             params![line.item_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, crate::db::items::sell_price_minor(row.get(1)?, row.get(3)?), row.get(2)?)),
         )
         .optional()?
         .ok_or(OrderError::ItemNotFound(line.item_id))?;
@@ -893,6 +924,7 @@ pub fn edit_and_hold(
     let head = begin(tx, order_id, expected_version)?;
     refuse_if_held(&head, "changed")?;
     let d = resolve_details(tx, &edit.order_type, edit.table_id, edit.delivery)?;
+    refuse_busy_table(tx, edit.table_id, Some(order_id))?;
     sync_lines(tx, order_id, &edit.lines, user_id)?;
     tx.execute(
         "UPDATE orders SET
@@ -1630,6 +1662,30 @@ mod tests {
         assert_eq!(order.table_id, Some(t2));
         let status: String = conn.query_row("SELECT status FROM tables WHERE id = ?1", [t2], |row| row.get(0)).unwrap();
         assert_eq!(status, "occupied");
+    }
+
+    #[test]
+    fn a_table_with_an_open_order_takes_no_second_order_until_it_is_closed() {
+        let mut conn = test_conn();
+        let t2 = table_id(&conn, "Table 2");
+        let first = run(&mut conn, |tx| create_order(tx, "t-a", "dine_in", Some(t2), None, None, None, None, None, None)).unwrap();
+        let second = run(&mut conn, |tx| create_order(tx, "t-b", "dine_in", Some(t2), None, None, None, None, None, None));
+        assert!(matches!(second, Err(OrderError::TableHasOrder(_, no)) if no == first.order_no), "{second:?}");
+        assert!(matches!(
+            run(&mut conn, |tx| crate::db::sales::create_sale(tx, crate::db::sales::CreateSaleInput {
+                table_id: Some(t2),
+                ..crate::db::test_support::one_line_sale(item_id(tx, "Cola 500ml"), 1.0)
+            })),
+            Err(crate::db::sales::SaleError::TableHasOrder(..))
+        ));
+        assert!(matches!(
+            crate::db::tables::attach_cart_to_table(&conn, t2, &[crate::db::tables::ParkedCartLine { item_id: item_id(&conn, "Cola 500ml"), qty: 1.0 }], 0),
+            Err(crate::db::tables::TableError::TableHasOrder(..))
+        ));
+        assert_eq!(open_order_on_table(&conn, t2, Some(first.id)).unwrap(), None, "the order itself may still be edited");
+
+        run(&mut conn, |tx| cancel(tx, first.id, first.version, "guest left", None, None)).unwrap();
+        assert!(run(&mut conn, |tx| create_order(tx, "t-c", "dine_in", Some(t2), None, None, None, None, None, None)).is_ok());
     }
 
     #[test]

@@ -36,7 +36,7 @@ use crate::db::users;
 const SCHEMA_SQL: &str = include_str!("schema.sql");
 
 /// Bumped whenever `schema.sql` gains tables. Stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// Every table the app expects to exist after `apply()`. Checked afterwards so
 /// a typo in `schema.sql` fails loudly at startup instead of at first query.
@@ -93,6 +93,8 @@ pub const EXPECTED_TABLES: &[&str] = &[
     "stock_movements",
     "stock_takes",
     "stock_take_lines",
+    // v15 — deals
+    "deal_items",
     // Catalog managed from the web dashboard
     "departments",
     "sub_categories",
@@ -444,6 +446,32 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("items", "location_id", "INTEGER REFERENCES locations (id) ON DELETE SET NULL"),
     // A service: sold like an item, but no stock is counted or checked.
     ("items", "is_service", "INTEGER NOT NULL DEFAULT 0 CHECK (is_service IN (0, 1))"),
+    // Wi-Fi sync (`workspace::hub_store`): the Main Counter's install id
+    // (shared), and where this counter last found it.
+    ("app_config", "lan_hub", "TEXT"),
+    ("sync_state", "hub_addr", "TEXT"),
+    ("sync_state", "hub_epoch", "TEXT"),
+    // Automatic takeover (`workspace::election`): this counter's term and
+    // vote, the most counters seen on the network, the term of the hub its
+    // data came from, and how far that hub had read the cloud.
+    ("sync_state", "lan_term", "INTEGER NOT NULL DEFAULT 0"),
+    ("sync_state", "lan_voted", "TEXT"),
+    ("sync_state", "lan_members", "INTEGER NOT NULL DEFAULT 0"),
+    ("sync_state", "hub_data_term", "INTEGER NOT NULL DEFAULT 0"),
+    ("sync_state", "hub_up_cursor", "INTEGER"),
+    ("sync_hub_meta", "term", "INTEGER NOT NULL DEFAULT 0"),
+    ("sync_hub_meta", "parent_epoch", "TEXT"),
+    ("sync_hub_meta", "parent_cursor", "INTEGER"),
+    ("sync_hub_ledger", "version", "INTEGER NOT NULL DEFAULT 0"),
+    // Offline, sold only from this counter's share (`workspace::quota`).
+    ("items", "offline_quota", "INTEGER NOT NULL DEFAULT 0 CHECK (offline_quota IN (0, 1))"),
+    // Never sold without checking stock with the Main Counter or the cloud.
+    ("items", "online_only", "INTEGER NOT NULL DEFAULT 0 CHECK (online_only IN (0, 1))"),
+    // Per-product discount: the item sells at `price_minor` less this percent
+    // (see `items::sell_price_minor`). 0 = none.
+    ("items", "discount_percent", "REAL NOT NULL DEFAULT 0 CHECK (discount_percent >= 0 AND discount_percent <= 100)"),
+    // A deal (bundle) — see schema.sql's `deal_items`.
+    ("items", "is_deal", "INTEGER NOT NULL DEFAULT 0 CHECK (is_deal IN (0, 1))"),
     ("supplier_payments", "bank_account_id", "INTEGER REFERENCES bank_accounts (id) ON DELETE SET NULL"),
     // Set once this counter has re-read the business after learning the
     // tables above (see `workspace::local::queue_upgrades`).

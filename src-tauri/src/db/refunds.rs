@@ -269,6 +269,7 @@ pub fn create_refund(tx: &Transaction, input: CreateRefundInput) -> Result<Refun
             "UPDATE items SET stock_qty = stock_qty + ?1 WHERE id = ?2 AND is_service = 0",
             params![qty_refunded, item_id],
         )?;
+        crate::db::deals::return_stock(tx, item_id, qty_refunded)?;
 
         items.push(RefundLine { sale_item_id, item_id, item_name, qty_refunded, amount_refunded_minor });
     }

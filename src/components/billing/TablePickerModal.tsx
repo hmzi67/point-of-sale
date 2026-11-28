@@ -79,7 +79,7 @@ export function TablePickerModal({ tables, selectedId, onSelect, onClose }: Tabl
                       <TableSeating seats={table.seats} className="h-24 w-full" />
                       <span className="text-xs font-medium text-fg-muted">
                         {STATUS_LABEL[table.status]}
-                        {table.hasParkedOrder ? " · order parked" : ""}
+                        {table.activeOrderNo != null ? ` · order #${table.activeOrderNo} open` : table.hasParkedOrder ? " · order parked" : ""}
                       </span>
                     </button>
                   );

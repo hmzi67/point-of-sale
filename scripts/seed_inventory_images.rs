@@ -190,6 +190,9 @@ fn add_item(conn: &Connection, entry: &ItemEntry, new: &NewItem, photo: &str) {
         counter_id: None,
         topping_category_id: new.toppings.as_deref().and_then(category_id),
         original_stock_qty: None,
+        discount_percent: 0.0,
+        online_only: false,
+        offline_quota: false,
     };
     items::add_item(conn, input).map_err(|e| e.to_string()).expect("add item");
 }

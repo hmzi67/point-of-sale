@@ -53,6 +53,7 @@ pub const TABLES: &[TableSpec] = &[
     // with the row. The photo's file name does; the file goes through
     // `media`.
     TableSpec { name: ITEMS, pk: "id", local_columns: &["stock_qty"] },
+    table("deal_items"),
     table("shifts"),
     table("expenses"),
     table("orders"),
@@ -108,6 +109,7 @@ pub const CONFIG_COLUMNS: &[&str] = &[
     "scale_item_code_digits",
     "scale_value_kind",
     "scale_value_decimals",
+    "lan_hub",
 ];
 
 pub fn find(name: &str) -> Option<&'static TableSpec> {

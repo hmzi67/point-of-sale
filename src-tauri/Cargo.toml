@@ -1,6 +1,6 @@
 [package]
 name = "tauri-app"
-version = "1.3.3"
+version = "1.4.0"
 description = "Offline-first, module-configurable point of sale for retail and restaurant shops"
 authors = ["Hamza Waheed"]
 license = "MIT"
@@ -93,6 +93,11 @@ rfd = { version = "0.16", default-features = false, features = ["gtk3"] }
 # falls back to a per-install random id on Android and a Keychain-held one
 # on iOS.
 machine-uid = "0.6"
+# Wi-Fi sync: the Main Counter answers the shop's other counters
+# (`workspace::hub_server`). Small, blocking, no TLS (bodies are sealed with
+# ChaCha20-Poly1305 by `workspace::lan_crypto`). Desktop only: a phone is never
+# the Main Counter.
+tiny_http = "0.12"
 
 # macOS/Linux desktop printer transport: raw USB. Gated to exactly those two
 # (so "not Android, not Windows, not iOS") — Android is excluded for the libusb/permission

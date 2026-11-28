@@ -7,7 +7,9 @@ import { EditTableModal } from "../components/tables/EditTableModal";
 import { ShiftTableModal } from "../components/tables/ShiftTableModal";
 import { TableCard } from "../components/tables/TableCard";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
-import { getItems } from "../services/inventoryService";
+import { getCartItems } from "../services/inventoryService";
+import { getOrder } from "../services/ordersService";
+import { resumeOrderIntoCart } from "../components/billing/resumeOrderIntoCart";
 import {
   addTable,
   assignOrderToTable,
@@ -87,7 +89,13 @@ export function TablesPage() {
    * store, resolving each line against current item data, then open billing. */
   const resumeTable = (table: TableSummary) =>
     withBusy(table, async () => {
-      const [parked, items] = await Promise.all([getParkedCart(table.id), getItems({})]);
+      // Its restaurant order, if it has one: a table holds one order at a time.
+      if (table.activeOrderId !== null) {
+        await resumeOrderIntoCart(await getOrder(table.activeOrderId));
+        navigate("/billing");
+        return;
+      }
+      const [parked, items] = await Promise.all([getParkedCart(table.id), getCartItems()]);
       if (parked) {
         const byId = new Map(items.map((item) => [item.id, item]));
         loadParkedCart(parked.items, parked.discountMinor, (id) => byId.get(id));

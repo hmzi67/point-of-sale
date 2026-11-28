@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Armchair, Bike, Edit2, Store, Ticket } from "lucide-react";
-import { getItems } from "../../services/inventoryService";
+import { getCartItems } from "../../services/inventoryService";
 import { attachCartToTable, getParkedCart, getTables } from "../../services/tablesService";
+import { getOrder } from "../../services/ordersService";
+import { resumeOrderIntoCart } from "./resumeOrderIntoCart";
 import { useBillingStore } from "../../store";
 import { useModuleEnabled } from "../../hooks/useModules";
 import { computeCartTotals } from "../../utils/billingTotals";
@@ -118,7 +120,7 @@ export function OrderTypeAndTable({
   const resumeParkedOrder = async () => {
     if (tableId === null) return;
     await runAction(setIsBusy, setError, async () => {
-      const [parked, items] = await Promise.all([getParkedCart(tableId), getItems({})]);
+      const [parked, items] = await Promise.all([getParkedCart(tableId), getCartItems()]);
       if (!parked) return;
       const byId = new Map(items.map((item) => [item.id, item]));
       loadParkedCart(parked.items, parked.discountMinor, (id) => byId.get(id));
@@ -348,10 +350,24 @@ export function OrderTypeAndTable({
           selectedId={tableId}
           onClose={() => setIsTablePickerOpen(false)}
           onSelect={(id) => {
+            setIsTablePickerOpen(false);
+            const picked = tables.find((t) => t.id === id);
+            // One order per table: a table that has one opens it for editing.
+            if (picked?.activeOrderId != null && picked.activeOrderId !== useBillingStore.getState().activeOrderId) {
+              const { activeOrderId, activeOrderNo, name } = picked;
+              if (cartOrder.length > 0) {
+                setError(`${name} already has order #${activeOrderNo}. Hold or clear this cart first, then pick ${name} to open that order.`);
+                return;
+              }
+              void runAction(setIsBusy, setError, async () => {
+                await resumeOrderIntoCart(await getOrder(activeOrderId));
+                onParked(`Opened order #${activeOrderNo} on ${name}. Add or change items, then update or pay it.`);
+              });
+              return;
+            }
             setTableId(id);
             setOrderType("dine_in");
             setDeliveryDetails(null);
-            setIsTablePickerOpen(false);
           }}
         />
       )}

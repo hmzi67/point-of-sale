@@ -232,6 +232,27 @@ pub struct Item {
     pub location_id: Option<i64>,
     /// Sold without counting stock; `stock_qty` then reads `SERVICE_STOCK`.
     pub is_service: bool,
+    /// Per-product discount, 0-100. 0 = none.
+    pub discount_percent: f64,
+    /// What one unit sells for: `price_minor` less `discount_percent`
+    /// (`sell_price_minor`). The cart uses this, so it matches the server.
+    pub sell_price_minor: i64,
+    /// A deal (bundle) — its components are in `deal_items` (`db::deals`).
+    pub is_deal: bool,
+    /// Never sold without the Main Counter or the cloud checking its stock
+    /// (`workspace::runtime::reserve_for_sale`).
+    pub online_only: bool,
+    /// Offline, sold only from this counter's share (`workspace::quota`).
+    pub offline_quota: bool,
+}
+
+/// One unit's selling price after the item's own discount, rounded to whole
+/// minor units. Every place that prices a line from `items` goes through this.
+pub fn sell_price_minor(price_minor: i64, discount_percent: f64) -> i64 {
+    if discount_percent.is_nan() || discount_percent <= 0.0 {
+        return price_minor;
+    }
+    price_minor - (price_minor as f64 * discount_percent.min(100.0) / 100.0).round() as i64
 }
 
 /// What a service's `stock_qty` reads as, so the billing screen's stock limits
@@ -266,6 +287,13 @@ pub struct ItemInput {
     /// change. Ignored on create.
     #[serde(default)]
     pub original_stock_qty: Option<f64>,
+    /// Per-product discount percent (0 = none). Part of the full-row replace.
+    #[serde(default)]
+    pub discount_percent: f64,
+    #[serde(default)]
+    pub online_only: bool,
+    #[serde(default)]
+    pub offline_quota: bool,
 }
 
 /// Search/filter options for the list view.
@@ -304,7 +332,7 @@ const SELECT_ITEM: &str = "SELECT i.id, i.name, i.barcode, i.short_code, i.descr
        i.stock_qty, i.category_id, c.name AS category_name,
        i.low_stock_threshold, i.is_active, i.image_path, i.sold_by_amount, i.unit,
        i.counter_id, k.name AS counter_name, i.topping_category_id, COALESCE(c.is_topping, 0) AS is_topping,
-       i.sub_category_id, i.manufacturer_id, i.location_id, i.is_service
+       i.sub_category_id, i.manufacturer_id, i.location_id, i.is_service, i.discount_percent, i.is_deal, i.online_only, i.offline_quota
   FROM items i
   LEFT JOIN categories c ON c.id = i.category_id
   LEFT JOIN counters   k ON k.id = i.counter_id";
@@ -313,13 +341,15 @@ fn from_row(row: &Row<'_>) -> Result<Item, rusqlite::Error> {
     let is_service = row.get::<_, i64>("is_service")? != 0;
     let stock_qty: f64 = if is_service { SERVICE_STOCK } else { row.get("stock_qty")? };
     let low_stock_threshold: i64 = row.get("low_stock_threshold")?;
+    let price_minor: i64 = row.get("price_minor")?;
+    let discount_percent: f64 = row.get("discount_percent")?;
     Ok(Item {
         id: row.get("id")?,
         name: row.get("name")?,
         barcode: row.get("barcode")?,
         short_code: row.get("short_code")?,
         description: row.get("description")?,
-        price_minor: row.get("price_minor")?,
+        price_minor,
         cost_minor: row.get("cost_minor")?,
         stock_qty,
         category_id: row.get("category_id")?,
@@ -338,6 +368,11 @@ fn from_row(row: &Row<'_>) -> Result<Item, rusqlite::Error> {
         manufacturer_id: row.get("manufacturer_id")?,
         location_id: row.get("location_id")?,
         is_service,
+        discount_percent,
+        sell_price_minor: sell_price_minor(price_minor, discount_percent),
+        is_deal: row.get::<_, i64>("is_deal")? != 0,
+        online_only: row.get::<_, i64>("online_only")? != 0,
+        offline_quota: row.get::<_, i64>("offline_quota")? != 0,
     })
 }
 
@@ -493,6 +528,12 @@ fn validate(conn: &Connection, input: &ItemInput) -> Result<(), ItemError> {
     if input.low_stock_threshold < 0 {
         return Err(ItemError::Validation("Low-stock threshold cannot be negative".into()));
     }
+    if input.online_only && input.offline_quota {
+        return Err(ItemError::Validation("Pick one: sell only this counter's share, or don't sell unchecked".into()));
+    }
+    if !input.discount_percent.is_finite() || !(0.0..=100.0).contains(&input.discount_percent) {
+        return Err(ItemError::Validation("Discount must be between 0 and 100%".into()));
+    }
 
     if let Some(code) = input.short_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let is_2_to_4_digits = (2..=4).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_digit());
@@ -570,8 +611,8 @@ pub fn add_item(conn: &Connection, input: ItemInput) -> Result<Item, ItemError> 
     conn.execute(
         "INSERT INTO items
              (name, barcode, short_code, description, price_minor, cost_minor, stock_qty, category_id,
-              low_stock_threshold, image_path, sold_by_amount, unit, counter_id, topping_category_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+              low_stock_threshold, image_path, sold_by_amount, unit, counter_id, topping_category_id, discount_percent, online_only, offline_quota)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             name,
             barcode,
@@ -587,6 +628,9 @@ pub fn add_item(conn: &Connection, input: ItemInput) -> Result<Item, ItemError> 
             unit,
             input.counter_id,
             input.topping_category_id,
+            input.discount_percent,
+            input.online_only as i64,
+            input.offline_quota as i64,
         ],
     )
     .map_err(|err| map_unique_conflict(err, &barcode.map(str::to_string), &short_code.map(str::to_string)))?;
@@ -610,7 +654,7 @@ pub fn update_item(conn: &Connection, id: i64, input: ItemInput) -> Result<Item,
                     stock_qty = CASE WHEN ?15 IS NULL THEN ?7 ELSE round(stock_qty + (?7 - ?15), 4) END,
                     category_id = ?8, low_stock_threshold = ?9,
                     image_path = ?10, sold_by_amount = ?11, unit = ?12, counter_id = ?13,
-                    topping_category_id = ?16, updated_at = datetime('now', 'localtime')
+                    topping_category_id = ?16, discount_percent = ?17, online_only = ?18, offline_quota = ?19, updated_at = datetime('now', 'localtime')
               WHERE id = ?14",
             params![
                 name,
@@ -629,6 +673,9 @@ pub fn update_item(conn: &Connection, id: i64, input: ItemInput) -> Result<Item,
                 id,
                 input.original_stock_qty,
                 input.topping_category_id,
+                input.discount_percent,
+                input.online_only as i64,
+                input.offline_quota as i64,
             ],
         )
         .map_err(|err| map_unique_conflict(err, &barcode.map(str::to_string), &short_code.map(str::to_string)))?;
@@ -650,12 +697,14 @@ pub enum DeleteOutcome {
 }
 
 pub fn delete_item(conn: &Connection, id: i64) -> Result<DeleteOutcome, ItemError> {
-    // Any RESTRICT reference (sales, kitchen tokens, order lines) means the
-    // item has history: archive instead of letting the DELETE fail.
+    // Any RESTRICT reference (sales, kitchen tokens, order lines, a deal it
+    // is part of) means the item is still needed: archive instead of letting
+    // the DELETE fail.
     let has_sales: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sale_items WHERE item_id = ?1)
              OR EXISTS(SELECT 1 FROM token_items WHERE item_id = ?1)
-             OR EXISTS(SELECT 1 FROM order_items WHERE item_id = ?1)",
+             OR EXISTS(SELECT 1 FROM order_items WHERE item_id = ?1)
+             OR EXISTS(SELECT 1 FROM deal_items WHERE item_id = ?1)",
         params![id],
         |row| row.get(0),
     )?;
@@ -1163,5 +1212,36 @@ mod tests {
         for (name, price) in [(" ", 100), ("Cake", -1)] {
             assert!(matches!(outside_item(&conn, name, price), Err(ItemError::Validation(_))));
         }
+    }
+
+    #[test]
+    fn a_product_discount_bills_the_discounted_price_on_a_sale_and_an_order() {
+        let mut conn = test_conn();
+        let cola = crate::db::test_support::item_id(&conn, "Cola 500ml");
+        conn.execute("UPDATE items SET discount_percent = 25 WHERE id = ?1", [cola]).unwrap();
+        let item = get_item(&conn, cola).unwrap();
+        assert_eq!((item.price_minor, item.sell_price_minor), (8000, 6000));
+
+        let sale_id = crate::db::test_support::ring_up(&mut conn, "Cola 500ml", 2.0, "cash", None);
+        let (total, line_price): (i64, i64) = conn
+            .query_row(
+                "SELECT s.total_minor, si.price_at_sale_minor FROM sales s JOIN sale_items si ON si.sale_id = s.id WHERE s.id = ?1",
+                [sale_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((total, line_price), (12000, 6000));
+
+        let order = crate::db::test_support::in_tx(&mut conn, |tx| {
+            let order = crate::db::orders::create_order(tx, "disc", "takeaway", None, None, None, None, None, None, None)?;
+            crate::db::orders::add_lines(tx, order.id, order.version, &[crate::db::orders::NewLine { item_id: cola, qty: 1.0, notes: None }], None)
+        })
+        .unwrap();
+        assert_eq!(order.lines[0].price_at_order_minor, 6000);
+
+        let mut input = basic_input("Bad discount");
+        input.discount_percent = 120.0;
+        assert!(matches!(add_item(&conn, input), Err(ItemError::Validation(_))));
+        assert_eq!(sell_price_minor(999, 12.5), 874, "same rounding as the frontend's sellPriceMinor");
     }
 }
