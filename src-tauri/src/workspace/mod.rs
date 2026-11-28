@@ -17,14 +17,23 @@
 
 pub mod client;
 pub mod codec;
+pub mod election;
 pub mod engine;
+pub mod hub;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod hub_server;
+pub mod hub_store;
 pub mod lan;
+pub mod lan_crypto;
 pub mod local;
 pub mod media;
 pub mod pins;
+pub mod quota;
 pub mod runtime;
 pub mod spec;
 pub mod vault;
 
+#[cfg(test)]
+mod sim;
 #[cfg(test)]
 mod tests;

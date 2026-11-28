@@ -1,17 +1,15 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, Bike, CheckCircle2, ChevronRight, Clock, Coffee, Printer, RefreshCw, ShoppingBag, Store, Trash2, Utensils, X } from "lucide-react";
-import { getItems } from "../../services/inventoryService";
 import {
   cancelOrder,
   listActiveOrders,
   printOrderToken,
-  resumeOrder,
   transitionOrder,
   updateDeliveryStatus,
   updateOrderPrepTime,
 } from "../../services/ordersService";
-import { useBillingStore } from "../../store";
-import type { DeliveryStatus, Item, Order, OrderStatus } from "../../types";
+import { resumeOrderIntoCart } from "./resumeOrderIntoCart";
+import type { DeliveryStatus, Order, OrderStatus } from "../../types";
 import { formatMinor } from "../../utils/format";
 import { DEFAULT_PREP_MINUTES, isDeliveryOrder, ORDER_TYPE_LABELS, THIRD_PARTY_FALLBACK_LABEL } from "../../utils/orderType";
 import { runAction } from "../../utils/runAction";
@@ -40,12 +38,6 @@ export function ActiveOrdersDrawer({
   const [busyOrderId, setBusyOrderId] = useState<number | null>(null);
   const [orderToCancel, setOrderToCancel] = useState<Order | null>(null);
 
-  const loadParkedCart = useBillingStore((state) => state.loadParkedCart);
-  const setActiveOrder = useBillingStore((state) => state.setActiveOrder);
-  const setTableId = useBillingStore((state) => state.setTableId);
-  const setCustomerName = useBillingStore((state) => state.setCustomerName);
-  const setTaxExempt = useBillingStore((state) => state.setTaxExempt);
-  const setServiceWaived = useBillingStore((state) => state.setServiceWaived);
 
   const fetchOrders = async () => {
     await runAction(setIsLoading, setError, async () => {
@@ -77,51 +69,7 @@ export function ActiveOrdersDrawer({
 
   const handleResume = (order: Order) =>
     runForOrder(order.id, async () => {
-      // 1. Fetch live catalog to populate items correctly
-      const catalog = await getItems({});
-      const byId = new Map<number, Item>(catalog.map((i) => [i.id, i]));
-
-      // 2. If it was held, resume status in the DB
-      let updated = order;
-      if (order.status === "held") {
-        updated = await resumeOrder(order.id, order.version);
-      }
-
-      // 3. Load active unpaid lines into cart
-      const activeLines = updated.lines
-        .filter((l) => l.status === "active" && l.saleId === null)
-        .map((l) => ({ itemId: l.itemId, qty: l.qty, notes: l.notes }));
-
-      loadParkedCart(activeLines, updated.discountMinor, (id) => byId.get(id), updated.discountPercent);
-      setActiveOrder(updated.id, updated.version, updated.orderNo, {
-        notes: updated.notes ?? "",
-        prepMinutes: updated.estimatedPrepMinutes ?? DEFAULT_PREP_MINUTES,
-      });
-      setTableId(updated.tableId);
-      setCustomerName(updated.customerName || "");
-      setTaxExempt(updated.taxExempt);
-      setServiceWaived(updated.serviceWaived);
-
-      useBillingStore.getState().setOrderType(updated.orderType);
-      if (isDeliveryOrder(updated.orderType)) {
-        useBillingStore.getState().setDeliveryDetails({
-          deliveryRiderId: updated.deliveryRiderId,
-          riderSource: updated.riderSource,
-          deliveryRiderName: updated.deliveryRiderName,
-          deliveryRiderPhone: updated.deliveryRiderPhone,
-          deliveryPlatformId: updated.deliveryPlatformId,
-          deliveryPlatformName: updated.deliveryPlatformName,
-          customerPhone: updated.customerPhone,
-          deliveryAddress: updated.deliveryAddress,
-          deliveryChargeMinor: updated.deliveryChargeMinor,
-          deliveryStatus: updated.deliveryStatus,
-          platformOrderRef: updated.platformOrderRef,
-        });
-      } else {
-        useBillingStore.getState().setDeliveryDetails(null);
-      }
-
-      onOrderResumed(updated);
+      onOrderResumed(await resumeOrderIntoCart(order));
       onClose();
     });
 

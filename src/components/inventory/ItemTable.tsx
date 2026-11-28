@@ -100,6 +100,8 @@ export function ItemTable({
                     <ItemThumbnail imagePath={item.imagePath} name={item.name} size={44} />
                     <span className="inline-flex max-w-72 items-center gap-2 leading-relaxed">
                     {item.name}
+                    {item.isDeal && <span className="rounded bg-accent px-1.5 py-px text-[10px] font-bold uppercase text-accent-ink">Deal</span>}
+                    {item.discountPercent > 0 && <span className="rounded bg-danger-soft px-1.5 py-px text-[10px] font-semibold text-danger-text">-{item.discountPercent}%</span>}
                     {bestSellerIds?.has(item.id) && (
                       <span title="Best seller">
                         <Flame className="h-3.5 w-3.5 shrink-0 text-warning-text" aria-label="Best seller" />
@@ -110,7 +112,10 @@ export function ItemTable({
                 </td>
                 <td className="px-4 py-3.5 font-mono text-xs text-fg-muted">{item.barcode ?? "—"}</td>
                 <td className="px-4 py-3.5 text-fg-2"><span className={`inline-block rounded-lg px-2.5 py-1 text-xs font-semibold ${color.bg} ${color.text}`}>{item.categoryName ?? "Uncategorized"}</span></td>
-                <td className="whitespace-nowrap px-4 py-3.5 text-right font-bold text-fg tabular-nums">{formatMinor(item.priceMinor, currency)}</td>
+                <td className="whitespace-nowrap px-4 py-3.5 text-right font-bold text-fg tabular-nums">
+                  {item.sellPriceMinor < item.priceMinor && <span className="mr-1.5 text-xs font-normal text-fg-faint line-through">{formatMinor(item.priceMinor, currency)}</span>}
+                  {formatMinor(item.sellPriceMinor, currency)}
+                </td>
                 <td className="whitespace-nowrap px-4 py-3.5 text-right text-fg-muted tabular-nums">{formatMinor(item.costMinor, currency)}</td>
                 <td className="whitespace-nowrap px-4 py-3.5 text-right font-semibold text-fg tabular-nums">
                   {item.isService ? "—" : formatQty(item.stockQty, item.unit)}
@@ -118,7 +123,7 @@ export function ItemTable({
                 <td className="px-4 py-3.5">
                   <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium ${item.isService ? "bg-surface-2 text-fg-muted" : item.stockQty <= 0 ? "bg-danger-soft text-danger-text" : item.isLowStock ? "bg-warning-soft text-warning-text" : "bg-success-soft text-success-text"}`}>
                     <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                    {item.isService ? "Service" : item.stockQty <= 0 ? "Out of stock" : item.isLowStock ? "Low stock" : "In stock"}
+                    {item.isDeal ? "Deal" : item.isService ? "Service" : item.stockQty <= 0 ? "Out of stock" : item.isLowStock ? "Low stock" : "In stock"}
                   </span>
                 </td>
                 {!isReadOnly && (

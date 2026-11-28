@@ -34,7 +34,7 @@ use crate::db::users::{ManagedUser, Role, User};
 use crate::db::{
     attendance, config, counters, csv_import, customers, dashboard, expenses, full_report, insights, items, modules,
     product_owner, purchasing, refunds, reports, salary, sales, security_pin, shifts, stock, tables, tokens, users,
-    orders, delivery_platforms, Db,
+    orders, delivery_platforms, deals, Db,
 };
 use crate::area_access_session::AreaAccessSession;
 use crate::attempt_limiter::AttemptLimiter;
@@ -735,6 +735,15 @@ pub async fn workspace_download(app: AppHandle, session: State<'_, Session>) -> 
     workspace::runtime::download(&app).await
 }
 
+/// Makes this counter the shop's Main Counter for Wi-Fi sync (`on`), or ends
+/// Wi-Fi sync for the business (`!on`; refused while the Main Counter still
+/// holds changes the cloud does not have).
+#[tauri::command]
+pub fn workspace_set_main(app: AppHandle, session: State<'_, Session>, on: bool) -> Result<WorkspaceInfo, String> {
+    require_role(&session, ADMIN_ROLES)?;
+    workspace::runtime::set_main(&app, on)
+}
+
 #[tauri::command]
 pub fn workspace_disconnect(db: State<'_, Db>, session: State<'_, Session>) -> Result<(), String> {
     require_role(&session, ADMIN_ROLES)?;
@@ -1035,12 +1044,12 @@ fn delete_photo_if_unused(app: &AppHandle, db: &Db, file_name: &str) -> Result<(
 }
 
 fn images_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let data_dir = crate::profile::data_dir(&app).map_err(|e| e.to_string())?;
     Ok(images::images_dir(&data_dir))
 }
 
 fn logo_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let data_dir = crate::profile::data_dir(&app).map_err(|e| e.to_string())?;
     Ok(images::logo_dir(&data_dir))
 }
 
@@ -1112,6 +1121,27 @@ pub fn inventory_set_item_catalog(
 ) -> Result<(), String> {
     require_module_admin(&db, &[module_key::INVENTORY], &session)?;
     query(&db, |conn| items::set_item_catalog(conn, id, sub_category_id, manufacturer_id, location_id))
+}
+
+/// Every deal with its components — Billing's grid and Inventory's deal list.
+#[tauri::command]
+pub fn deals_list(session: State<'_, Session>, db: State<'_, Db>, include_inactive: bool) -> Result<Vec<deals::Deal>, String> {
+    require_module(&db, &[module_key::BILLING, module_key::INVENTORY])?;
+    require_signed_in(&session)?;
+    query(&db, |conn| deals::list_deals(conn, include_inactive))
+}
+
+/// Creates (`id` = null) or replaces a deal. Removing one is
+/// `inventory_delete_item`, like any item.
+#[tauri::command]
+pub fn deals_save(
+    db: State<'_, Db>,
+    session: State<'_, Session>,
+    id: Option<i64>,
+    input: deals::DealInput,
+) -> Result<deals::Deal, String> {
+    require_module_admin(&db, &[module_key::INVENTORY], &session)?;
+    transact(&db, |tx| deals::save_deal(tx, id, input))
 }
 
 /// Module-free like `inventory_get_items` (Billing's category pills need it).

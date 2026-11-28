@@ -46,7 +46,12 @@ pub enum FingerprintError {
 /// `activate-license.php` / `license-status.php` validate against.
 pub fn device_fingerprint(app_data_dir: &Path) -> Result<String, FingerprintError> {
     let machine_id = machine_id(app_data_dir)?;
-    Ok(hex_sha256(machine_id.trim().as_bytes()))
+    // A test profile (debug builds only) is its own device for the licence.
+    let machine_id = match crate::profile::name() {
+        Some(profile) => format!("{}:{profile}", machine_id.trim()),
+        None => machine_id.trim().to_string(),
+    };
+    Ok(hex_sha256(machine_id.as_bytes()))
 }
 
 fn hex_sha256(bytes: &[u8]) -> String {

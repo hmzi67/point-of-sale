@@ -35,6 +35,25 @@ export interface WorkspaceInfo {
   seeding: boolean;
   counters: WorkspaceCounter[];
   issues: WorkspaceIssue[];
+  /** Wi-Fi sync with a Main Counter. */
+  lan: WorkspaceLan;
+}
+
+export interface WorkspaceLan {
+  /** none: counters sync with the cloud · main: this is the Main Counter · counter: syncs with it over Wi-Fi */
+  role: "none" | "main" | "counter";
+  mainName: string | null;
+  /** A counter: the Main Counter answered its last sync. */
+  mainFound: boolean;
+  mainAddress: string | null;
+  /** The Main Counter: changes the cloud has not received yet, and why. */
+  cloudPending: number;
+  cloudError: string | null;
+  /** Automatic takeover: election term, counters seen on the network, and
+   * whether the Main Counter still sees most of them. */
+  term: number;
+  membersSeen: number;
+  quorum: boolean;
 }
 
 /** What to do after connecting, from `workspace_connect`. */

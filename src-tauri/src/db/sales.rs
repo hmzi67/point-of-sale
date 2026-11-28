@@ -177,6 +177,8 @@ pub enum SaleError {
     InvalidPayments(String),
     #[error("Sale not found")]
     NotFound,
+    #[error("{0} already has order #{1}. Resume it from Active Orders to add items or take payment.")]
+    TableHasOrder(String, i64),
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
 }
@@ -197,6 +199,13 @@ pub fn create_sale(tx: &Transaction, input: CreateSaleInput) -> Result<Sale, Sal
     }
     if input.discount_minor < 0 || input.tax_minor < 0 {
         return Err(SaleError::InvalidDiscount);
+    }
+    // A new cart on a table that already has an order would be a second
+    // order there; that order is paid through `orders::pay_lines` instead.
+    if let Some(table_id) = input.table_id {
+        if let Some((table, order_no)) = crate::db::orders::open_order_on_table(tx, table_id, None)? {
+            return Err(SaleError::TableHasOrder(table, order_no));
+        }
     }
 
     // Defensive merge in case the client ever sends the same item twice —
@@ -225,9 +234,9 @@ pub fn create_sale(tx: &Transaction, input: CreateSaleInput) -> Result<Sale, Sal
     for line in &merged {
         let row: Option<(String, i64, i64)> = tx
             .query_row(
-                "SELECT name, price_minor, is_active FROM items WHERE id = ?1",
+                "SELECT name, price_minor, is_active, discount_percent FROM items WHERE id = ?1",
                 params![line.item_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, crate::db::items::sell_price_minor(row.get(1)?, row.get(3)?), row.get(2)?)),
             )
             .optional()?;
         let (name, price_minor, is_active) = row.ok_or(SaleError::ItemNotFound(line.item_id))?;
@@ -459,6 +468,8 @@ pub fn insert_priced_sale(tx: &Transaction, sale: PricedSale) -> Result<Sale, Sa
         // that ever changes), the update matches zero rows and we bail out —
         // the whole transaction rolls back, so no partial sale is ever saved.
         if is_service {
+            // A deal holds no stock of its own: its components do.
+            crate::db::deals::take_stock(tx, line.item_id, line.qty)?;
             continue;
         }
         let changed = tx.execute(
@@ -791,6 +802,9 @@ mod tests {
                 unit: Some("kg".into()),
                 counter_id: None,
                 original_stock_qty: None,
+                discount_percent: 0.0,
+                online_only: false,
+                offline_quota: false,
             },
         )
         .unwrap();

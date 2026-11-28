@@ -74,6 +74,40 @@ export interface Item {
   locationId: number | null;
   /** Sold without counting stock; `stockQty` is then a large stand-in. */
   isService: boolean;
+  /** Per-product discount, 0-100 (0 = none). */
+  discountPercent: number;
+  /** What one unit sells for after `discountPercent` — computed in Rust, so
+   * the cart charges exactly what the server bills. */
+  sellPriceMinor: number;
+  /** A deal (bundle) — see `Deal`. */
+  isDeal: boolean;
+  /** Never sold unless the Main Counter or the cloud can check its stock. */
+  onlineOnly: boolean;
+  /** Offline, sold only from this counter's share of the stock. */
+  offlineQuota: boolean;
+}
+
+export interface DealComponent {
+  itemId: number;
+  name: string;
+  qty: number;
+  unit: string | null;
+}
+
+/** A deal: an item made of other items, sold at its own price. */
+export interface Deal extends Item {
+  components: DealComponent[];
+}
+
+export interface DealInput {
+  name: string;
+  priceMinor: number;
+  categoryId: number | null;
+  description: string | null;
+  counterId: number | null;
+  discountPercent: number;
+  isActive: boolean;
+  components: { itemId: number; qty: number }[];
 }
 
 /** Everything the add/edit form submits — used for both create and update. */
@@ -93,6 +127,10 @@ export interface ItemInput {
   /** Counter this item's token prints to, or `null` for a token-less item. */
   counterId: number | null;
   toppingCategoryId: number | null;
+  /** Per-product discount percent, 0 = none. */
+  discountPercent: number;
+  onlineOnly: boolean;
+  offlineQuota: boolean;
   /** On an edit: the stock the form loaded. The difference typed is what is
    * applied, so sales made meanwhile (here or on another counter) stay. */
   originalStockQty?: number;

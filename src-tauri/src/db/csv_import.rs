@@ -185,6 +185,9 @@ pub fn import_csv(conn: &Connection, csv_content: &str) -> Result<ImportSummary,
                     // form if this row turns out to need a KOT token.
                     counter_id: None,
                     original_stock_qty: None,
+                    discount_percent: 0.0,
+                    online_only: false,
+                    offline_quota: false,
                 },
             )
             .map_err(|e| e.to_string())?;

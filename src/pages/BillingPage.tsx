@@ -30,7 +30,8 @@ import { useFastBillingHotkeys } from "../hooks/useFastBillingHotkeys";
 import { useModuleEnabled } from "../hooks/useModules";
 import { createSale } from "../services/billingService";
 import { getOrder, listActiveOrders, payOrder, transitionOrder } from "../services/ordersService";
-import { getCategories, getItems } from "../services/inventoryService";
+import { getCategories, getItems, listDeals } from "../services/inventoryService";
+import { dealSummary } from "../utils/deals";
 import { useAppConfig, useIsRestaurant } from "../hooks/useAppConfig";
 import { useBillingStore, useShiftStore } from "../store";
 import { IS_ANDROID } from "../services/platform";
@@ -62,6 +63,8 @@ export function BillingPage() {
   // --- Item browsing (grid + category pills) --------------------------------
   const [items, setItems] = useState<Item[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  /** Deal id → "1× Burger, 2× Fries", shown on the deal's card. */
+  const [dealSummaries, setDealSummaries] = useState<Map<number, string>>(new Map());
   // `"best-seller"` is Android-only (see `MobileCategoryChips`) — desktop's
   // `CategoryPills` never sets it, so `visibleItems` below only ever needs
   // to check for it, never worry about it appearing on desktop.
@@ -82,10 +85,11 @@ export function BillingPage() {
   const loadCatalog = (quiet = false) => {
     if (!quiet) setIsLoadingItems(true);
     setLoadError(null);
-    Promise.all([getItems({}), getCategories()])
-      .then(([loadedItems, loadedCategories]) => {
+    Promise.all([getItems({}), getCategories(), listDeals().catch(() => [])])
+      .then(([loadedItems, loadedCategories, loadedDeals]) => {
         setItems(loadedItems);
         setCategories(loadedCategories);
+        setDealSummaries(new Map(loadedDeals.map((deal) => [deal.id, dealSummary(deal)])));
       })
       .catch((e: Error) => setLoadError(e.message))
       .finally(() => setIsLoadingItems(false));
@@ -110,7 +114,9 @@ export function BillingPage() {
       ? menuItems
       : selectedCategoryId === "best-seller"
         ? menuItems.filter((item) => bestSellerIds.has(item.id))
-        : items.filter((item) => item.categoryId === selectedCategoryId);
+        : selectedCategoryId === "deals"
+          ? menuItems.filter((item) => item.isDeal)
+          : items.filter((item) => item.categoryId === selectedCategoryId);
 
   // --- Cart line note editing (the cart row's pencil icon) ------------------
   const [editingItemId, setEditingItemId] = useState<number | null>(null);
@@ -367,7 +373,7 @@ export function BillingPage() {
           onShiftClick={() => setShiftStage("choose")}
         />
         {IS_ANDROID ? (
-          <MobileCategoryChips categories={menuCategories} selected={selectedCategoryId} onSelect={setSelectedCategoryId} />
+          <MobileCategoryChips categories={menuCategories} selected={selectedCategoryId} onSelect={setSelectedCategoryId} hasDeals={dealSummaries.size > 0} />
         ) : (
           <CategoryPills
             categories={menuCategories}
@@ -387,7 +393,7 @@ export function BillingPage() {
         {notice && <p className="rounded-2xl bg-success-soft px-4 py-2.5 text-sm text-success-text">{notice}</p>}
 
         <div className="flex items-center justify-between gap-3">
-          <h3 className="text-sm font-semibold text-fg">{isSearching ? "Search results" : selectedCategoryId === null ? "All products" : selectedCategoryId === "best-seller" ? "Best sellers" : categories.find((category) => category.id === selectedCategoryId)?.name ?? "Products"}</h3>
+          <h3 className="text-sm font-semibold text-fg">{isSearching ? "Search results" : selectedCategoryId === null ? "All products" : selectedCategoryId === "best-seller" ? "Best sellers" : selectedCategoryId === "deals" ? "Deals" : categories.find((category) => category.id === selectedCategoryId)?.name ?? "Products"}</h3>
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
@@ -408,6 +414,7 @@ export function BillingPage() {
             isLoading={isLoadingItems}
             isSearching={isSearching}
             bestSellerIds={bestSellerIds}
+            dealSummaries={dealSummaries}
             fixedTwoColumns={IS_ANDROID}
           />
         </div>

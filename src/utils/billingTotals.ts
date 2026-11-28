@@ -11,6 +11,14 @@ export function lineTotalMinor(priceMinor: number, qty: number): number {
   return Math.round(priceMinor * qty);
 }
 
+/** One unit's price after a per-product discount, as `items::sell_price_minor`
+ * computes it. Only the item form's preview uses this; carts take the
+ * server's own `Item.sellPriceMinor`. */
+export function sellPriceMinor(priceMinor: number, discountPercent: number): number {
+  if (!(discountPercent > 0)) return priceMinor;
+  return priceMinor - Math.round((priceMinor * Math.min(discountPercent, 100)) / 100);
+}
+
 export interface CartTotals {
   subtotalMinor: number;
   discountMinor: number;

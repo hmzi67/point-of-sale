@@ -43,6 +43,11 @@ const MOCK_ITEMS: Item[] = [
     manufacturerId: null,
     locationId: null,
     isService: false,
+    discountPercent: 0,
+    sellPriceMinor: 45000,
+    isDeal: false,
+    onlineOnly: false,
+    offlineQuota: false,
   },
   {
     id: 2,
@@ -69,6 +74,11 @@ const MOCK_ITEMS: Item[] = [
     manufacturerId: null,
     locationId: null,
     isService: false,
+    discountPercent: 0,
+    sellPriceMinor: 20000,
+    isDeal: false,
+    onlineOnly: false,
+    offlineQuota: false,
   },
   {
     id: 3,
@@ -95,6 +105,11 @@ const MOCK_ITEMS: Item[] = [
     manufacturerId: null,
     locationId: null,
     isService: false,
+    discountPercent: 0,
+    sellPriceMinor: 10000,
+    isDeal: false,
+    onlineOnly: false,
+    offlineQuota: false,
   },
 ];
 

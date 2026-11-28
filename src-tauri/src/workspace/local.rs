@@ -292,7 +292,10 @@ pub fn recompute_stock(conn: &Connection, item_id: i64) -> Result<(), rusqlite::
     let Some(central) = central else {
         return Ok(()); // the server has no balance yet: the local one stands
     };
-    let qty = ((central + pending_stock(conn, item_id)?) * 10_000.0).round() / 10_000.0;
+    // Plus this counter's own share of it (`quota`): out of the shared
+    // balance, but this counter's to sell.
+    let share = super::quota::left(conn, item_id)?;
+    let qty = ((central + pending_stock(conn, item_id)? + share) * 10_000.0).round() / 10_000.0;
     conn.execute("UPDATE items SET stock_qty = ?1 WHERE id = ?2 AND stock_qty <> ?1", params![qty, item_id])?;
     Ok(())
 }

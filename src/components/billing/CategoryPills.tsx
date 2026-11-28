@@ -1,4 +1,4 @@
-import { LayoutGrid } from "lucide-react";
+import { Gift, LayoutGrid } from "lucide-react";
 import { categoryIcon } from "../../utils/categoryIcon";
 import { ItemImage } from "./ItemImage";
 import type { Category, Item } from "../../types";
@@ -6,8 +6,8 @@ import type { Category, Item } from "../../types";
 interface CategoryPillsProps {
   categories: Category[];
   items: Item[];
-  selectedCategoryId: number | null;
-  onSelect: (categoryId: number | null) => void;
+  selectedCategoryId: number | null | "deals";
+  onSelect: (categoryId: number | null | "deals") => void;
 }
 
 /** Compact category tabs pair an icon with the name and item count.
@@ -31,7 +31,7 @@ export function CategoryPills({ categories, items, selectedCategoryId, onSelect 
     ].join(" ");
 
   return (
-    <div className="flex gap-2 overflow-x-auto py-0.5 scrollbar-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div className="flex gap-2 overflow-x-auto pt-0.5 pb-2 [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-line-strong [&::-webkit-scrollbar-track]:bg-transparent">
       <button type="button" aria-pressed={selectedCategoryId === null} onClick={() => onSelect(null)} className={cardClass(selectedCategoryId === null)}>
         <span className={badgeClass(selectedCategoryId === null)}>
           <LayoutGrid className="h-5 w-5" />
@@ -43,6 +43,18 @@ export function CategoryPills({ categories, items, selectedCategoryId, onSelect 
           {countFor(null)} items
         </span>
       </button>
+
+      {items.some((item) => item.isDeal) && (
+        <button type="button" aria-pressed={selectedCategoryId === "deals"} onClick={() => onSelect("deals")} className={cardClass(selectedCategoryId === "deals")}>
+          <span className={badgeClass(selectedCategoryId === "deals")}>
+            <Gift className="h-5 w-5" />
+          </span>
+          <span className={`text-left text-sm font-semibold ${selectedCategoryId === "deals" ? "text-accent-text" : "text-fg-2"}`}>Deals</span>
+          <span className={selectedCategoryId === "deals" ? "text-left text-xs text-accent-text" : "text-left text-xs text-fg-muted"}>
+            {items.filter((item) => item.isDeal).length} deals
+          </span>
+        </button>
+      )}
 
       {categories.map((category) => {
         const active = selectedCategoryId === category.id;

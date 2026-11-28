@@ -13,6 +13,8 @@ interface ItemGridProps {
   /** Item ids currently qualifying as a "best seller" (see
    * `useBestSellerIds`) — items in this set get a fire badge on their card. */
   bestSellerIds?: Set<number>;
+  /** Deal id → what the deal contains, shown on its card. */
+  dealSummaries?: Map<number, string>;
   /** Android's grid stays a fixed 2 columns regardless of viewport width
    * (a tablet included) — the reference's mobile layout convention, as
    * distinct from desktop's width-responsive 2/3/4-column grid. */
@@ -25,6 +27,7 @@ export function ItemGrid({
   isLoading,
   isSearching = false,
   bestSellerIds,
+  dealSummaries,
   fixedTwoColumns = false,
 }: ItemGridProps) {
   const gridClass = fixedTwoColumns
@@ -53,7 +56,7 @@ export function ItemGrid({
   return (
     <div className={gridClass}>
       {items.map((item) => (
-        <ItemCard key={item.id} item={item} currency={currency} isBestSeller={bestSellerIds?.has(item.id) ?? false} />
+        <ItemCard key={item.id} item={item} currency={currency} isBestSeller={bestSellerIds?.has(item.id) ?? false} dealSummary={dealSummaries?.get(item.id)} />
       ))}
     </div>
   );

@@ -30,7 +30,7 @@ export function ItemAmountEntryModal() {
     return Number.isFinite(amount) && amount > 0 ? decimalToMinor(amount) : 0;
   }, [amountText]);
 
-  const computedQty = item && amountMinor > 0 ? amountMinor / item.priceMinor : 0;
+  const computedQty = item && amountMinor > 0 ? amountMinor / item.sellPriceMinor : 0;
 
   if (!item) return null;
 
@@ -61,7 +61,7 @@ export function ItemAmountEntryModal() {
 
         <div className="space-y-3 px-5 pt-4">
           <p className="text-xs text-fg-muted">
-            {formatMinor(item.priceMinor, config.currency)} per {item.unit ?? "unit"}
+            {formatMinor(item.sellPriceMinor, config.currency)} per {item.unit ?? "unit"}
           </p>
 
           <label className="block">

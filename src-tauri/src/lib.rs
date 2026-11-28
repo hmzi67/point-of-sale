@@ -6,6 +6,7 @@ mod iap;
 pub mod images;
 mod license;
 mod printer;
+mod profile;
 mod product_owner_session;
 mod session;
 mod startup_log;
@@ -292,7 +293,7 @@ pub fn run() {
                 move || -> Result<(), Box<dyn std::error::Error>> {
                     startup_log::log("setup(): entered");
 
-                    let dir = app_ref.path().app_data_dir()?;
+                    let dir = profile::data_dir(app_ref.handle())?;
                     startup_log::set_log_dir(&dir);
                     startup_log::log("setup(): app_data_dir resolved");
                     startup_log::debug(&format!("setup(): app_data_dir is {}", dir.display()));
@@ -420,6 +421,7 @@ pub fn run() {
             commands::workspace_upload,
             commands::workspace_download,
             commands::workspace_disconnect,
+            commands::workspace_set_main,
             commands::workspace_rename_counter,
             commands::workspace_sync_now,
             commands::workspace_dismiss_issue,
@@ -442,6 +444,8 @@ pub fn run() {
             commands::inventory_get_categories,
             commands::inventory_get_catalog,
             commands::inventory_set_item_catalog,
+            commands::deals_list,
+            commands::deals_save,
             commands::inventory_add_category,
             commands::inventory_update_category,
             commands::inventory_delete_category,

@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, Building2, Monitor, RefreshCw, Unplug, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Building2, Monitor, RefreshCw, Unplug, Wifi, WifiOff, X } from "lucide-react";
 import {
   connectWorkspace,
   disconnectWorkspace,
   dismissWorkspaceIssue,
   downloadFromWorkspace,
   renameCounter,
+  setMainCounter,
   uploadToWorkspace,
 } from "../../services/workspaceService";
 import { useAppStore, useLicenseStore, useWorkspaceStore } from "../../store";
@@ -279,6 +280,23 @@ export function BusinessCountersSection() {
             </Fact>
           </dl>
 
+          <WifiSync
+            info={info}
+            busy={busy}
+            onSet={(on) =>
+              run("main", async () => {
+                const next = await setMainCounter(on);
+                setInfo(next);
+                setNotice({
+                  tone: "ok",
+                  text: on
+                    ? "This counter is now the Main Counter. The other counters switch to it over Wi-Fi on their next sync (they need internet once to hear about it)."
+                    : "Wi-Fi sync is off: every counter syncs with the cloud again.",
+                });
+              })
+            }
+          />
+
           <h3 className="mt-6 text-sm font-semibold text-fg">Counters in this business</h3>
           <ul className="mt-2 divide-y divide-line rounded-xl border border-line">
             {info.counters.length === 0 && <li className="px-4 py-3 text-sm text-fg-muted">Listed after the next sync.</li>}
@@ -362,6 +380,87 @@ export function BusinessCountersSection() {
         </>
       )}
     </div>
+  );
+}
+
+/** Wi-Fi sync: one Main Counter, the others sync with it over the shop network. */
+function WifiSync({ info, busy, onSet }: { info: WorkspaceInfo; busy: string | null; onSet: (on: boolean) => void }) {
+  const { lan } = info;
+  const [confirmOff, setConfirmOff] = useState(false);
+  return (
+    <section className="mt-6 rounded-xl border border-line bg-surface-2 p-4 text-sm">
+      <h3 className="flex items-center gap-2 font-semibold text-fg">
+        <Wifi className="h-4 w-4 text-accent-text" />
+        Wi-Fi sync (works without internet)
+      </h3>
+      {lan.role === "none" && (
+        <>
+          <p className="mt-1 max-w-2xl text-fg-2">
+            Pick one counter that stays on all day as the <strong>Main Counter</strong>. The others then sync with it over the
+            shop's Wi-Fi every couple of seconds, internet or not, and it keeps the cloud up to date whenever the internet is
+            there. No IP address to set: counters find it on the network by themselves.
+          </p>
+          <button type="button" className={`mt-3 ${primaryBtn}`} disabled={busy !== null} onClick={() => onSet(true)}>
+            {busy === "main" ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Wifi className="h-4 w-4" />}
+            Make this the Main Counter
+          </button>
+        </>
+      )}
+      {lan.role === "main" && (
+        <>
+          <p className="mt-1 text-success-text">This is the Main Counter. Keep it switched on and on the shop network.</p>
+          <p className="mt-1 text-fg-muted">
+            {lan.cloudPending === 0
+              ? "The cloud has everything."
+              : `${lan.cloudPending} change${lan.cloudPending === 1 ? "" : "s"} waiting for the internet to reach the cloud.`}
+            {lan.cloudError ? ` Cloud: ${lan.cloudError}` : ""}
+          </p>
+        </>
+      )}
+      {lan.role === "counter" && (
+        <p className={`mt-1 flex items-start gap-1.5 ${lan.mainFound ? "text-success-text" : "text-warning-text"}`}>
+          {lan.mainFound ? <Wifi className="mt-0.5 h-4 w-4 shrink-0" /> : <WifiOff className="mt-0.5 h-4 w-4 shrink-0" />}
+          <span>
+            {lan.mainFound
+              ? `Syncing with ${lan.mainName ?? "the Main Counter"} over Wi-Fi${lan.mainAddress ? ` (${lan.mainAddress})` : ""}.`
+              : `Looking for ${lan.mainName ?? "the Main Counter"} on this network. Sales are saved here meanwhile and sync as soon as it is found.`}
+          </span>
+        </p>
+      )}
+      {lan.role !== "none" && (
+        <p className="mt-2 text-xs text-fg-muted">
+          {lan.membersSeen >= 3
+            ? `Automatic takeover is on: ${lan.membersSeen} counters on this network. If the Main Counter stops answering for about 10 seconds, the counter with the most recent data takes over by itself, and the old one follows it when it is back.`
+            : `Automatic takeover needs at least 3 counters on this network (${lan.membersSeen || 1} seen), so that two halves of a split network can never both have a Main Counter.`}
+          {lan.role === "main" && !lan.quorum ? " This Main Counter has lost touch with most counters, so it is not deciding stock right now." : ""}
+          {lan.term > 0 ? ` (term ${lan.term})` : ""}
+        </p>
+      )}
+      {lan.role !== "none" && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {lan.role === "counter" && (
+            <button type="button" className={ghostBtn} disabled={busy !== null} onClick={() => onSet(true)}>
+              Make this the Main Counter instead
+            </button>
+          )}
+          {confirmOff ? (
+            <>
+              <span className="text-fg-2">Turn Wi-Fi sync off for every counter?</span>
+              <button type="button" className={dangerBtn} disabled={busy !== null} onClick={() => { setConfirmOff(false); onSet(false); }}>
+                Turn off
+              </button>
+              <button type="button" className={ghostBtn} onClick={() => setConfirmOff(false)}>
+                Keep
+              </button>
+            </>
+          ) : (
+            <button type="button" className={ghostBtn} disabled={busy !== null} onClick={() => setConfirmOff(true)}>
+              Turn Wi-Fi sync off
+            </button>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 

@@ -3,6 +3,8 @@ import { useEffect, useMemo, useState } from "react";
 import { BarcodeLabelsModal } from "../components/inventory/BarcodeLabelsModal";
 import { CategoryManagerModal } from "../components/inventory/CategoryManagerModal";
 import { CsvImportModal } from "../components/inventory/CsvImportModal";
+import { DealFormModal } from "../components/inventory/DealFormModal";
+import { DealsModal } from "../components/inventory/DealsModal";
 import { EMPTY_INVENTORY_FILTERS, InventoryFilterChips } from "../components/inventory/InventoryFilterChips";
 import { InventorySnapshot } from "../components/inventory/InventorySnapshot";
 import { InventoryToolbar } from "../components/inventory/InventoryToolbar";
@@ -40,7 +42,7 @@ export function InventoryPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [adjustingItem, setAdjustingItem] = useState<Item | null>(null);
-  const [openTool, setOpenTool] = useState<"stockTake" | "movements" | "labels" | "categories" | null>(null);
+  const [openTool, setOpenTool] = useState<"stockTake" | "movements" | "labels" | "categories" | "deals" | null>(null);
 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
@@ -143,6 +145,17 @@ export function InventoryPage() {
         {isReadOnly && <span className="flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-xs text-fg-muted"><LockKeyhole className="h-3.5 w-3.5" />Read-only access</span>}
       </div>
 
+      {items.some((item) => !item.isService && item.stockQty < 0) && (
+        <p role="alert" className="rounded-xl border border-danger-line bg-danger-soft px-4 py-3 text-sm text-danger-text">
+          <strong>Oversold:</strong>{" "}
+          {items
+            .filter((item) => !item.isService && item.stockQty < 0)
+            .map((item) => `${item.name} (${item.stockQty})`)
+            .join(", ")}
+          . Sold while a counter could not check stock (router or internet down). Count these and adjust the stock.
+        </p>
+      )}
+
       <InventorySnapshot items={filteredItems} isLoading={isLoading} />
 
       <div className="space-y-4 rounded-2xl border border-line bg-surface p-4 sm:p-5">
@@ -154,6 +167,7 @@ export function InventoryPage() {
         onMovements={() => setOpenTool("movements")}
         onLabels={() => setOpenTool("labels")}
         onCategories={() => setOpenTool("categories")}
+        onDeals={() => setOpenTool("deals")}
       />
 
       <div className="border-t border-line pt-4">
@@ -227,6 +241,7 @@ export function InventoryPage() {
       )}
       {openTool === "stockTake" && <StockTakeModal currency={config.currency} onSaved={() => void load()} onClose={() => setOpenTool(null)} />}
       {openTool === "categories" && <CategoryManagerModal onClose={() => setOpenTool(null)} />}
+      {openTool === "deals" && <DealsModal currency={config.currency} onClose={() => setOpenTool(null)} onChanged={() => void load()} />}
       {openTool === "movements" && <StockMovementsModal currency={config.currency} onClose={() => setOpenTool(null)} />}
       {openTool === "labels" && (
         <BarcodeLabelsModal
@@ -241,7 +256,19 @@ export function InventoryPage() {
         <CsvImportModal onClose={() => setIsImportingCsv(false)} onImported={() => void load()} />
       )}
 
-      {(isAdding || editingItem) && (
+      {editingItem?.isDeal && (
+        <DealFormModal
+          dealId={editingItem.id}
+          currency={config.currency}
+          onClose={() => setEditingItem(undefined)}
+          onSaved={(name) => {
+            setEditingItem(undefined);
+            setToast(`Saved ${name}.`);
+            void load();
+          }}
+        />
+      )}
+      {(isAdding || (editingItem && !editingItem.isDeal)) && (
         <ItemFormModal
           item={editingItem}
           onClose={() => {

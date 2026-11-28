@@ -67,6 +67,7 @@ export function CartRow({ itemId, currency, onEditLine }: CartRowProps) {
         <div className="flex items-start gap-1.5">
           <p className="line-clamp-2 min-w-0 flex-1 wrap-break-word text-sm font-semibold leading-snug text-fg" title={entry.name}>
             {entry.isTopping && <span className="mr-1 text-xs font-medium text-accent-text">+ Topping</span>}
+            {entry.isDeal && <span className="mr-1 rounded bg-accent px-1 py-px text-[10px] font-bold uppercase text-accent-ink">Deal</span>}
             {entry.name}
           </p>
           {entry.toppingCategoryId !== null && (
@@ -93,6 +94,13 @@ export function CartRow({ itemId, currency, onEditLine }: CartRowProps) {
           </button>
         </div>
 
+        {entry.priceMinor < entry.listPriceMinor && (
+          <p className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+            <span className="rounded bg-success-soft px-1.5 py-px font-semibold text-success-text">{entry.discountPercent}% off applied</span>
+            <span className="text-fg-faint line-through">{formatMinor(entry.listPriceMinor, currency)}</span>
+            <span className="font-semibold text-fg-2">{formatMinor(entry.priceMinor, currency)} each</span>
+          </p>
+        )}
         <div className="flex items-center gap-1.5">
           {/* Unit price only where the column is wide enough; qty × total says it otherwise. */}
           <p className="hidden min-w-0 flex-1 truncate text-xs tabular-nums text-fg-muted 2xl:block">{formatMinor(entry.priceMinor, currency)}</p>

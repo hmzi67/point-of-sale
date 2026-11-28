@@ -29,6 +29,10 @@ pub struct TableSummary {
     pub open_order_id: Option<i64>,
     /// The floor or area it stands in ("Main hall"), if the shop uses them.
     pub floor: Option<String>,
+    /// The restaurant order (`orders`) open on this table, if any — a table
+    /// takes one at a time (`orders::open_order_on_table`).
+    pub active_order_id: Option<i64>,
+    pub active_order_no: Option<i64>,
 }
 
 /// Both tables' post-shift state — the floor view updates both cards from
@@ -102,6 +106,8 @@ pub enum TableError {
     /// table first, then delete it.
     #[error("{0} has an order in progress — clear or bill it before deleting the table")]
     HasOpenOrder(String),
+    #[error("{0} already has order #{1}. Resume it from Active Orders to add or change items.")]
+    TableHasOrder(String, i64),
 }
 
 /// The SELECT every `TableSummary` read uses, in `table_from_row`'s column
@@ -112,7 +118,11 @@ const TABLE_SELECT: &str = "SELECT t.id, t.name, t.seats, t.status,
                  WHERE o.table_id = t.id AND o.status = 'open') AS has_parked,
         (SELECT o.id FROM table_orders o
           WHERE o.table_id = t.id AND o.status = 'open' LIMIT 1) AS open_order_id,
-        t.floor
+        t.floor,
+        (SELECT o.id FROM orders o
+          WHERE o.table_id = t.id AND o.status <> 'cancelled' AND o.completed_at IS NULL ORDER BY o.id LIMIT 1) AS active_order_id,
+        (SELECT o.order_no FROM orders o
+          WHERE o.table_id = t.id AND o.status <> 'cancelled' AND o.completed_at IS NULL ORDER BY o.id LIMIT 1) AS active_order_no
    FROM tables t";
 
 fn table_from_row(row: &rusqlite::Row) -> rusqlite::Result<TableSummary> {
@@ -124,6 +134,8 @@ fn table_from_row(row: &rusqlite::Row) -> rusqlite::Result<TableSummary> {
         has_parked_order: row.get::<_, i64>(4)? != 0,
         open_order_id: row.get(5)?,
         floor: row.get(6)?,
+        active_order_id: row.get(7)?,
+        active_order_no: row.get(8)?,
     })
 }
 
@@ -263,6 +275,9 @@ pub fn attach_cart_to_table(
     )?;
     if !table_exists {
         return Err(TableError::TableNotFound);
+    }
+    if let Some((table, order_no)) = crate::db::orders::open_order_on_table(conn, table_id, None)? {
+        return Err(TableError::TableHasOrder(table, order_no));
     }
 
     let cart_json = serde_json::to_string(&ParkedCart { items: items.to_vec(), discount_minor })

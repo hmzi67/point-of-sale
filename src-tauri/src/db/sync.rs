@@ -63,6 +63,8 @@ pub fn get_records_for_sync(
         "purchase_orders", "purchase_order_items", "goods_receipts",
         "goods_receipt_items", "supplier_payments", "stock_movements",
         "stock_takes", "stock_take_lines",
+        // v15: deals.
+        "deal_items",
     ];
 
     // Columns of mirrored tables that must still stay on the device: a 4–6

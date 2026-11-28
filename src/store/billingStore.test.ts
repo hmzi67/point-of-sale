@@ -4,7 +4,7 @@ import { computeCartTotals } from "../utils/billingTotals";
 import { useBillingStore } from "./billingStore";
 
 function item(overrides: Partial<Item> = {}): Item {
-  return {
+  const base = {
     id: 1,
     name: "Cola",
     barcode: null,
@@ -29,8 +29,13 @@ function item(overrides: Partial<Item> = {}): Item {
     manufacturerId: null,
     locationId: null,
     isService: false,
+    discountPercent: 0,
+    isDeal: false,
+    onlineOnly: false,
+    offlineQuota: false,
     ...overrides,
   };
+  return { ...base, sellPriceMinor: overrides.sellPriceMinor ?? base.priceMinor };
 }
 
 const loose = (overrides: Partial<Item> = {}) =>
@@ -44,6 +49,13 @@ beforeEach(() => {
 });
 
 describe("addItem", () => {
+  it("charges a discounted item at its sell price and keeps the list price for display", () => {
+    store().addItem(item({ id: 7, priceMinor: 10000, discountPercent: 20, sellPriceMinor: 8000 }));
+    const line = store().cart[7];
+    expect([line.priceMinor, line.listPriceMinor, line.discountPercent]).toEqual([8000, 10000, 20]);
+    expect(computeCartTotals([line], "flat", 0, 0).subtotalMinor).toBe(8000);
+  });
+
   it("adds a per-piece item at 1 and increments on repeat, capped at stock", () => {
     const cola = item({ stockQty: 2 });
     store().addItem(cola);

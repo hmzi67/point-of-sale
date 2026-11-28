@@ -5,6 +5,7 @@ import { getCatalog, setItemCatalog, suggestShortCode, uploadItemImage } from ".
 import { useIsRestaurant } from "../../hooks/useAppConfig";
 import { useModuleEnabled } from "../../hooks/useModules";
 import { decimalToMinor, minorToDecimal } from "../../utils/format";
+import { sellPriceMinor } from "../../utils/billingTotals";
 import { readImageFile } from "../../utils/image";
 import type { Catalog, Item, ItemInput } from "../../types";
 import { ModalHeader } from "../ui/ModalCard";
@@ -44,6 +45,10 @@ interface FormState {
    * intentionally token-less (e.g. roti). */
   counterId: number | null;
   toppingCategoryId: number | null;
+  /** Per-product discount percent; "" or "0" = none. */
+  discountPercent: string;
+  /** When stock can't be checked: sell (flag an oversell), sell only this counter's share, or don't sell. */
+  whenUnchecked: "sell" | "share" | "refuse";
 }
 
 function toFormState(item?: Item): FormState {
@@ -62,6 +67,8 @@ function toFormState(item?: Item): FormState {
     unit: item?.unit ?? "",
     counterId: item?.counterId ?? null,
     toppingCategoryId: item?.toppingCategoryId ?? null,
+    discountPercent: item && item.discountPercent > 0 ? String(item.discountPercent) : "",
+    whenUnchecked: item?.onlineOnly ? "refuse" : item?.offlineQuota ? "share" : "sell",
   };
 }
 
@@ -202,6 +209,10 @@ export function ItemFormModal({ item, onClose }: ItemFormModalProps) {
     if (!Number.isInteger(lowStockThreshold) || lowStockThreshold < 0) {
       return setError("Low-stock threshold must be a whole number.");
     }
+    const discountPercent = Number(form.discountPercent || "0");
+    if (!Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100) {
+      return setError("Discount must be between 0 and 100%.");
+    }
     const shortCode = form.shortCode.trim();
     if (shortCode && (shortCode.length < 2 || shortCode.length > 4)) {
       return setError("Quick code must be 2-4 digits.");
@@ -222,6 +233,9 @@ export function ItemFormModal({ item, onClose }: ItemFormModalProps) {
       unit: form.unit.trim() || null,
       counterId: form.counterId,
       toppingCategoryId: form.toppingCategoryId,
+      discountPercent,
+      onlineOnly: form.whenUnchecked === "refuse",
+      offlineQuota: form.whenUnchecked === "share",
       ...(item ? { originalStockQty: item.stockQty } : {}),
     };
 
@@ -395,6 +409,54 @@ export function ItemFormModal({ item, onClose }: ItemFormModalProps) {
                 className="mt-1 w-full rounded-xl border border-line-strong px-3 py-2 text-sm"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-fg-muted" htmlFor="item-discount">
+              Discount %
+            </label>
+            <div className="mt-1 flex items-center gap-3">
+              <input
+                id="item-discount"
+                type="number"
+                min="0"
+                max="100"
+                step="0.01"
+                inputMode="decimal"
+                value={form.discountPercent}
+                onChange={(e) => set("discountPercent", e.target.value)}
+                placeholder="0"
+                className="w-28 rounded-xl border border-line-strong px-3 py-2 text-sm"
+              />
+              <span className="text-xs text-fg-muted">
+                {Number(form.discountPercent) > 0 && Number(form.price) > 0
+                  ? `Sells at ${minorToDecimal(sellPriceMinor(decimalToMinor(Number(form.price)), Number(form.discountPercent)))} instead of ${form.price}`
+                  : "Leave empty for no discount. Billing shows it as applied."}
+              </span>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-fg-muted" htmlFor="item-unchecked">
+              When a counter can't check stock (no Main Counter or internet)
+            </label>
+            <select
+              id="item-unchecked"
+              value={form.whenUnchecked}
+              onChange={(e) => set("whenUnchecked", e.target.value as FormState["whenUnchecked"])}
+              className="mt-1 w-full rounded-xl border border-line-strong px-3 py-2 pr-8 text-sm"
+            >
+              <option value="sell">Keep selling (an oversell is flagged afterwards)</option>
+              <option value="share">Sell only this counter's share (never more than exists)</option>
+              <option value="refuse">Don't sell until stock can be checked</option>
+            </select>
+            <span className="mt-1 block text-xs text-fg-muted">
+              {form.whenUnchecked === "share"
+                ? "With Wi-Fi sync, the Main Counter shares this item's stock out between the counters ahead of time; a cut-off counter sells only its share."
+                : form.whenUnchecked === "refuse"
+                  ? "For costly or one-off items (phones, gold)."
+                  : "Best for everyday items: the customer has it in hand, so it exists."}
+            </span>
           </div>
 
           <div className="grid grid-cols-2 gap-3">

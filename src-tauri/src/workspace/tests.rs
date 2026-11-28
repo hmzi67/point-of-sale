@@ -104,6 +104,10 @@ impl Server {
             more: cursor < self.version,
             terminals: vec![],
             business: None,
+            epoch: None,
+            term: None,
+            up_cursor: None,
+            parent: None,
         }
     }
 
@@ -1109,4 +1113,52 @@ fn a_counter_upgraded_to_the_catalog_reads_the_business_once_more() {
     conn.execute("UPDATE sync_state SET cursor = 500", []).unwrap();
     local::install(&conn).unwrap();
     assert_eq!(count(&conn, "SELECT cursor FROM sync_state"), 500, "only once");
+}
+
+#[test]
+fn a_deal_and_a_product_discount_reach_the_other_counter_and_a_deal_sale_moves_component_stock_everywhere() {
+    let mut server = Server::default();
+    let mut first = seed(&mut server);
+    let (burger_here, burger) = add_item(&first, "Burger", 50.0);
+    let (_, fries) = add_item(&first, "Fries", 40.0);
+    first.execute("UPDATE items SET discount_percent = 10 WHERE gid = ?1", [&fries]).unwrap();
+    let fries_here = item_id(&first, &fries);
+    let tx = first.transaction().unwrap();
+    let deal = crate::db::deals::save_deal(
+        &tx,
+        None,
+        crate::db::deals::DealInput {
+            name: "Burger meal".into(),
+            price_minor: 1500,
+            category_id: None,
+            description: None,
+            counter_id: None,
+            discount_percent: 0.0,
+            is_active: true,
+            components: vec![
+                crate::db::deals::DealComponentInput { item_id: burger_here, qty: 1.0 },
+                crate::db::deals::DealComponentInput { item_id: fries_here, qty: 2.0 },
+            ],
+        },
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let deal_gid: String = first.query_row("SELECT gid FROM items WHERE id = ?1", [deal.item.id], |r| r.get(0)).unwrap();
+    sync(&mut first, &mut server);
+    assert!(server.rows.keys().any(|(entity, _)| entity == "deal_items"), "deal components reach the server");
+
+    let mut second = join(&server);
+    let deal_there = item_id(&second, &deal_gid);
+    let there = crate::db::deals::list_deals(&second, false).unwrap();
+    assert_eq!(there.len(), 1);
+    assert_eq!(there[0].components.iter().map(|c| (c.name.as_str(), c.qty)).collect::<Vec<_>>(), vec![("Burger", 1.0), ("Fries", 2.0)]);
+    let fries_item = crate::db::items::get_item(&second, item_id(&second, &fries)).unwrap();
+    assert_eq!((fries_item.discount_percent, fries_item.sell_price_minor), (10.0, 900), "the discount travelled with the product");
+
+    sell(&mut second, deal_there, 2.0, None);
+    assert_eq!((stock_of(&second, &burger), stock_of(&second, &fries)), (48.0, 36.0));
+    sync(&mut second, &mut server);
+    sync(&mut first, &mut server);
+    assert_eq!((server.balance(&burger), server.balance(&fries)), (48.0, 36.0));
+    assert_eq!((stock_of(&first, &burger), stock_of(&first, &fries)), (48.0, 36.0));
 }

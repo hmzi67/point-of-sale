@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CartEntry } from "../store/billingStore";
-import { computeCartTotals, lineTotalMinor } from "./billingTotals";
+import { computeCartTotals, lineTotalMinor, sellPriceMinor } from "./billingTotals";
 
 function line(priceMinor: number, qty: number): CartEntry {
   return {
@@ -16,6 +16,9 @@ function line(priceMinor: number, qty: number): CartEntry {
     unit: null,
     toppingCategoryId: null,
     isTopping: false,
+    listPriceMinor: priceMinor,
+    discountPercent: 0,
+    isDeal: false,
   };
 }
 
@@ -93,3 +96,12 @@ describe("computeCartTotals edge cases", () => {
   });
 });
 
+
+describe("sellPriceMinor", () => {
+  it("takes the percent off and rounds to whole minor units, like the server", () => {
+    expect(sellPriceMinor(45000, 10)).toBe(40500);
+    expect(sellPriceMinor(999, 12.5)).toBe(874); // 124.875 off rounds to 125
+    expect(sellPriceMinor(8000, 0)).toBe(8000);
+    expect(sellPriceMinor(8000, 100)).toBe(0);
+  });
+});

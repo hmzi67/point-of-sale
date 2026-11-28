@@ -10,6 +10,7 @@ pub mod csv_import;
 pub mod customers;
 pub mod dashboard;
 pub mod dates;
+pub mod deals;
 pub mod delivery_platforms;
 pub mod expenses;
 pub mod full_report;
