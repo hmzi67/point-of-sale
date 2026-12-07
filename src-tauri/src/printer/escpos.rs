@@ -647,12 +647,13 @@ pub fn receipt_rows(sale: &Sale, config: &AppConfig, tables_module_enabled: bool
             Some(unit) => format!("{} {unit}", format_qty(line.qty)),
             None => format_qty(line.qty),
         };
-        let note = line.notes.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(|note| Row::Text {
-            text: format!("({note})"),
-            align: Align::Left,
-            size: SIZE_SMALL,
-            bold: false,
-        });
+        let small = |text: String| Row::Text { text, align: Align::Left, size: SIZE_SMALL, bold: false };
+        let note: Vec<Row> = line
+            .deal_contents
+            .iter()
+            .map(|contents| small(contents.clone()))
+            .chain(line.notes.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(|note| small(format!("({note})"))))
+            .collect();
         // The discount is taken off the whole bill, never per line.
         if compact {
             let cells = compact_cells(&line.item_name, qty, amount(line.price_at_sale_minor), "0", amount(line.line_total_minor), false);
@@ -744,7 +745,33 @@ pub fn build_receipt_bytes(
     out
 }
 
-/// The "Refund Details" receipt: Vno (original sale id) / item / amount
+/// The "Original sale" block of a refund: the receipt/order number the
+/// customer holds, when, who, how paid and what the sale came to.
+fn write_original_sale(out: &mut Vec<u8>, refund: &Refund, currency: &str) {
+    let sale = &refund.sale;
+    out.extend(bold(true));
+    out.extend(b"Original sale\n");
+    out.extend(bold(false));
+    let mut lines = vec![format!("Receipt: {}", sale.receipt_no)];
+    if let Some(no) = sale.order_no {
+        lines.push(format!("Order no: {no}"));
+    }
+    lines.push(format!("Date: {}", sale.created_at));
+    if let Some(name) = &sale.cashier_name {
+        lines.push(format!("Cashier: {name}"));
+    }
+    lines.push(format!("Payment: {}", sale.payment_method));
+    for line in lines {
+        out.extend(truncate_line(&line).as_bytes());
+        out.push(b'\n');
+    }
+    out.extend(two_col("Sale total", &format!("{currency} {}", format_minor(sale.total_minor))).as_bytes());
+    out.push(b'\n');
+    out.extend(divider().as_bytes());
+    out.push(b'\n');
+}
+
+/// The "Refund Details" receipt: original-sale block / item / amount
 /// lines, Total Refund at the bottom — same header/footer/divider
 /// conventions as the customer receipt, built from `Refund` (see
 /// `db::refunds::create_refund`) rather than `Sale`.
@@ -762,13 +789,13 @@ pub fn build_refund_bytes(refund: &Refund, config: &AppConfig) -> Vec<u8> {
         }
     }
     subtitle.push("REFUND".to_string());
-    subtitle.push(format!("Refund #{}", refund.id));
-    subtitle.push(format!("Vno: {}", refund.original_sale_id));
+    subtitle.push(format!("Refund {}", refund.receipt_no));
     subtitle.push(refund.created_at.clone());
     if let Some(name) = &refund.refunded_by_name {
         subtitle.push(format!("By: {}", name));
     }
     header_block(&mut out, &config.business_name, &subtitle);
+    write_original_sale(&mut out, refund, currency);
 
     out.extend(bold(true));
     out.extend(item_row("Item", "Qty", "", "Amount").as_bytes());
@@ -875,6 +902,13 @@ pub fn build_token_bytes(token: &TokenSummary, is_reprint: bool) -> Vec<u8> {
             None => format_qty(line.qty),
         };
         token_item(&mut out, &line.item_name, &qty_text);
+        if let Some(contents) = &line.deal_contents {
+            let chars: Vec<char> = contents.chars().collect();
+            for chunk in chars.chunks(LINE_WIDTH) {
+                out.extend(chunk.iter().collect::<String>().as_bytes());
+                out.push(b'\n');
+            }
+        }
         if line.sold_by_amount {
             out.extend(two_col("", &format!("({})", format_minor(line.amount_minor))).as_bytes());
             out.push(b'\n');
@@ -966,14 +1000,6 @@ fn token_foot(out: &mut Vec<u8>, total_qty: f64, amounts: &[(&str, String)], clo
     close_out(out, "");
 }
 
-/// A `Label: value` detail line, skipped when the value is missing or blank.
-fn detail_line(out: &mut Vec<u8>, label: &str, value: Option<&str>) {
-    if let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) {
-        out.extend(truncate_line(&format!("{label}: {value}")).as_bytes());
-        out.push(b'\n');
-    }
-}
-
 /// Builds and sends one KOT token to this installation's configured
 /// printer. Called only from `commands::tokens_print`/`commands::tokens_
 /// reprint`, both of which own the "never claim success unless the
@@ -984,98 +1010,203 @@ pub fn print_token(token: &TokenSummary, config: &AppConfig, is_reprint: bool) -
     send_to_printer(&build_token_bytes(token, is_reprint), config)
 }
 
-/// Builds thermal print bytes for an active order token (takeaway or dine-in).
-pub fn build_order_token_bytes(order: &crate::db::orders::Order, config: &AppConfig, is_kitchen: bool) -> Vec<u8> {
-    let mut out = Vec::new();
-    let title = if is_kitchen { "*** KITCHEN TICKET ***" } else { "*** CUSTOMER TOKEN ***" };
+/// Token text sizes in dots: the order number big enough to read across a
+/// kitchen, the table/type under it, and the kitchen's item lines larger
+/// than a receipt's.
+const SIZE_TOKEN_NO: f32 = 110.0;
+const SIZE_TOKEN_TYPE: f32 = 40.0;
+const SIZE_KITCHEN_ITEM: f32 = 31.0;
+
+/// Kitchen columns: Qty, then the item. Customer columns: Item / Qty / Rate / Amount.
+const KITCHEN_QTY: (f32, f32) = (0.0, 0.16);
+const KITCHEN_ITEM: (f32, f32) = (0.18, 1.0);
+const TOKEN_ITEM: (f32, f32) = (0.0, 0.47);
+const TOKEN_QTY: (f32, f32) = (0.47, 0.6);
+const TOKEN_RATE: (f32, f32) = (0.6, 0.79);
+const TOKEN_AMOUNT: (f32, f32) = (0.79, 1.0);
+
+/// What a held order's kitchen ticket or customer token shows, drawn as a
+/// picture in Inter (the printer's own font prints 6 and 9 nearly alike,
+/// and a client read Arimo's 6 as 8): a black title bar, the order number large, the table or
+/// order type, the details, the items (the customer copy with prices and
+/// what paying will charge), and a closing line.
+pub fn order_token_rows(order: &crate::db::orders::Order, config: &AppConfig, is_kitchen: bool) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let present = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+
+    if !is_kitchen {
+        rows.push(centered(config.business_name.to_uppercase(), SIZE_TITLE, true));
+        if let Some(phone) = present(config.phone.as_deref()) {
+            rows.push(centered(format!("Phone No {phone}"), SIZE_SMALL, false));
+        }
+        rows.push(Row::Gap(10));
+    }
+    rows.push(Row::Inverted { text: if is_kitchen { "KITCHEN ORDER" } else { "CUSTOMER TOKEN" }.into(), size: SIZE_TITLE });
+    rows.push(Row::Gap(8));
+    rows.push(centered("ORDER NO.", SIZE_SMALL, true));
+    rows.push(centered(order.order_no.to_string(), SIZE_TOKEN_NO, true));
     let type_or_table = match &order.table_name {
-        Some(table_name) => format!("TABLE: {}", table_name.to_uppercase()),
+        Some(table_name) => format!("TABLE {}", table_name.to_uppercase()),
         None => match order.order_type.as_str() {
-            "delivery" => "ORDER: DELIVERY".to_string(),
-            "third_party_delivery" => format!(
-                "DELIVERY: {}",
-                order.delivery_platform_name.as_deref().unwrap_or("PLATFORM").to_uppercase()
-            ),
-            _ => format!("TYPE: {}", order.order_type.to_uppercase()),
+            "third_party_delivery" => order.delivery_platform_name.as_deref().unwrap_or("DELIVERY").to_uppercase(),
+            other => other.replace('_', " ").to_uppercase(),
         },
     };
-    token_head(&mut out, title, &order.order_no.to_string(), &type_or_table, &order.created_at);
-
-    // Optional customer, contact, address, rider, prep time, notes
-    detail_line(&mut out, "Customer", order.customer_name.as_deref());
-    detail_line(&mut out, "Phone", order.customer_phone.as_deref());
-    detail_line(&mut out, "Address", order.delivery_address.as_deref());
-    if let Some(rider) = order.delivery_rider_name.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
-        let phone = order.delivery_rider_phone.as_deref().map(str::trim);
-        detail_line(&mut out, "Rider", Some(&rider_text(rider, phone)));
-    }
-    detail_line(&mut out, "Platform Ref", order.platform_order_ref.as_deref());
+    rows.push(centered(type_or_table, SIZE_TOKEN_TYPE, true));
+    let mut when = receipt_date(&order.created_at);
     if order.estimated_prep_minutes > 0 {
-        out.extend(truncate_line(&format!("Est. Prep: {} min", order.estimated_prep_minutes)).as_bytes());
-        out.push(b'\n');
+        when = format!("{when}  ·  Ready in {} min", order.estimated_prep_minutes);
     }
-    detail_line(&mut out, "Notes", order.notes.as_deref());
+    rows.push(centered(when, SIZE_BODY, false));
+    rows.push(Row::Gap(6));
 
-    if is_kitchen {
-        token_items_header(&mut out);
-    } else {
-        out.extend(divider().as_bytes());
-        out.push(b'\n');
-        out.extend(bold(true));
-        out.extend(two_col("ITEM / DESCRIPTION", "AMOUNT").as_bytes());
-        out.push(b'\n');
-        out.extend(bold(false));
-        out.extend(divider().as_bytes());
-        out.push(b'\n');
+    let mut details = Vec::new();
+    if let Some(name) = present(order.customer_name.as_deref()) {
+        details.push(info_row("Customer:", name));
     }
+    if let Some(phone) = present(order.customer_phone.as_deref()) {
+        details.push(info_row("Phone:", phone));
+    }
+    if let Some(address) = present(order.delivery_address.as_deref()) {
+        details.push(Row::Text { text: format!("Address: {address}"), align: Align::Left, size: SIZE_BODY, bold: false });
+    }
+    if let Some(rider) = present(order.delivery_rider_name.as_deref()) {
+        details.push(info_row("Rider:", rider_text(&rider, order.delivery_rider_phone.as_deref().map(str::trim))));
+    }
+    if let Some(reference) = present(order.platform_order_ref.as_deref()) {
+        details.push(info_row("Order Ref:", format!("#{reference}")));
+    }
+    if let Some(notes) = present(order.notes.as_deref()) {
+        details.push(Row::Text { text: format!("Note: {notes}"), align: Align::Left, size: SIZE_BODY, bold: true });
+    }
+    if !details.is_empty() {
+        rows.push(Row::Rule(Rule::Thin));
+        rows.extend(details);
+    }
+
+    let lines: Vec<_> = order.lines.iter().filter(|line| line.status != "voided").collect();
+    let note_row = |line: &crate::db::orders::OrderLine, from: f32| {
+        present(line.notes.as_deref()).map(|note| Row::ItemLine {
+            cells: vec![Cell::new(format!("» {note}"), from, 1.0, Align::Left, false)],
+            size: SIZE_BODY,
+        })
+    };
+    let deal_row = |line: &crate::db::orders::OrderLine, from: f32| {
+        present(line.deal_contents.as_deref()).map(|contents| Row::ItemLine {
+            cells: vec![Cell::new(contents, from, 1.0, Align::Left, false)],
+            size: SIZE_SMALL,
+        })
+    };
+    rows.push(Row::Rule(Rule::Thick));
+    rows.push(Row::Cells {
+        cells: if is_kitchen {
+            vec![Cell::new("QTY", KITCHEN_QTY.0, KITCHEN_QTY.1, Align::Left, true), Cell::new("ITEM", KITCHEN_ITEM.0, KITCHEN_ITEM.1, Align::Left, true)]
+        } else {
+            vec![
+                Cell::new("Item", TOKEN_ITEM.0, TOKEN_ITEM.1, Align::Left, true),
+                Cell::new("Qty", TOKEN_QTY.0, TOKEN_QTY.1, Align::Center, true),
+                Cell::new("Rate", TOKEN_RATE.0, TOKEN_RATE.1, Align::Right, true),
+                Cell::new("Amount", TOKEN_AMOUNT.0, TOKEN_AMOUNT.1, Align::Right, true),
+            ]
+        },
+        size: SIZE_SMALL,
+    });
+    rows.push(Row::Rule(Rule::Thin));
     let mut total_qty = 0.0;
     let mut items_minor = 0;
-    for line in order.lines.iter().filter(|line| line.status != "voided") {
+    for (i, line) in lines.iter().enumerate() {
         total_qty += line.qty;
+        if i > 0 {
+            rows.push(Row::Rule(Rule::Dotted));
+        }
         if is_kitchen {
-            token_item(&mut out, &line.item_name, &format!("{}x", format_qty(line.qty)));
+            rows.push(Row::ItemLine {
+                cells: vec![
+                    Cell::new(line.item_name.clone(), KITCHEN_ITEM.0, KITCHEN_ITEM.1, Align::Left, true),
+                    Cell::new(format_qty(line.qty), KITCHEN_QTY.0, KITCHEN_QTY.1, Align::Left, true),
+                ],
+                size: SIZE_KITCHEN_ITEM,
+            });
+            rows.extend(deal_row(line, KITCHEN_ITEM.0));
+            rows.extend(note_row(line, KITCHEN_ITEM.0));
         } else {
             // Rounded per line, like the sale the order becomes.
             let line_minor = (line.qty * line.price_at_order_minor as f64).round() as i64;
             items_minor += line_minor;
-            token_item(&mut out, &line.item_name, &amount(line_minor));
-            out.extend(truncate_line(&format!("  {} x {}", format_qty(line.qty), amount(line.price_at_order_minor))).as_bytes());
-            out.push(b'\n');
-        }
-        if let Some(line_note) = line.notes.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-            out.extend(truncate_line(&format!("  * {line_note}")).as_bytes());
-            out.push(b'\n');
+            rows.push(Row::ItemLine {
+                cells: vec![
+                    Cell::new(line.item_name.clone(), TOKEN_ITEM.0, TOKEN_ITEM.1 - 0.01, Align::Left, false),
+                    Cell::new(format_qty(line.qty), TOKEN_QTY.0, TOKEN_QTY.1, Align::Center, false),
+                    Cell::new(amount(line.price_at_order_minor), TOKEN_RATE.0, TOKEN_RATE.1, Align::Right, false),
+                    Cell::new(amount(line_minor), TOKEN_AMOUNT.0, TOKEN_AMOUNT.1, Align::Right, true),
+                ],
+                size: SIZE_BODY,
+            });
+            rows.extend(deal_row(line, TOKEN_ITEM.0));
+            rows.extend(note_row(line, TOKEN_ITEM.0));
         }
     }
+    rows.push(Row::Rule(Rule::Thick));
 
-    let closing = if is_kitchen { "*** PREPARE FRESH ***" } else { "*** THANK YOU FOR YOUR ORDER ***" };
-    let money = |minor: i64| format!("{} {}", config.currency, amount(minor));
-    let mut amounts = Vec::new();
     if !is_kitchen {
-        let taxable = (items_minor - order.discount_minor).max(0);
+        let taxable = (items_minor - order.discount_minor - order.promo_minor).max(0);
         // The cart's formula (`computeCartTotals`), so the token shows what paying will charge.
         let charge = |percent: f64| (taxable as f64 * percent / 100.0).round() as i64;
         let tax = if order.tax_exempt { 0 } else { charge(config.tax_percent) };
         let service = if order.service_waived || config.business_type != "restaurant" { 0 } else { charge(config.service_charge_percent) };
         let total = taxable + tax + service + order.delivery_charge_minor;
         if total != items_minor {
-            amounts.push(("SUBTOTAL:", money(items_minor)));
+            rows.push(total_row("Subtotal", amount(items_minor)));
         }
         if order.discount_minor > 0 {
-            amounts.push(("DISCOUNT:", format!("-{}", money(order.discount_minor))));
+            rows.push(total_row("Discount", format!("-{}", amount(order.discount_minor))));
+        }
+        if order.promo_minor > 0 {
+            rows.push(total_row("Offer", format!("-{}", amount(order.promo_minor))));
         }
         if tax > 0 {
-            amounts.push(("TAX:", money(tax)));
+            rows.push(total_row("Tax", amount(tax)));
         }
         if service > 0 {
-            amounts.push(("SERVICE CHARGE:", money(service)));
+            rows.push(total_row("Service Charge", amount(service)));
         }
         if order.delivery_charge_minor > 0 {
-            amounts.push(("DELIVERY FEE:", money(order.delivery_charge_minor)));
+            rows.push(total_row("Delivery Fee", amount(order.delivery_charge_minor)));
         }
-        amounts.push(("TOTAL:", money(total)));
+        rows.push(Row::Cells {
+            cells: vec![
+                Cell::new("TOTAL", 0.0, 0.45, Align::Left, true),
+                Cell::new(format!("{} {}", config.currency, amount(total)), 0.45, 1.0, Align::Right, true),
+            ],
+            size: SIZE_TOKEN_TYPE,
+        });
+        rows.push(Row::Rule(Rule::Thick));
     }
-    token_foot(&mut out, total_qty, &amounts, closing);
+
+    rows.push(Row::Cells {
+        cells: vec![
+            Cell::new(format!("Items: {}", lines.len()), 0.0, 0.5, Align::Left, true),
+            Cell::new(format!("Total Qty: {}", format_qty(total_qty)), 0.5, 1.0, Align::Right, true),
+        ],
+        size: SIZE_BODY,
+    });
+    rows.push(Row::Gap(14));
+    rows.push(centered(if is_kitchen { "PREPARE FRESH" } else { "Thank you for your order!" }, SIZE_BODY, true));
+    rows
+}
+
+/// Builds thermal print bytes for an active order token (takeaway or dine-in):
+/// [`order_token_rows`] as a picture, then the feed and cut.
+pub fn build_order_token_bytes(order: &crate::db::orders::Order, config: &AppConfig, is_kitchen: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend(wake_padding());
+    out.extend(init());
+    out.extend(align_left());
+    let (bitmap, height) = receipt_image::render_token(&order_token_rows(order, config, is_kitchen));
+    out.extend(receipt_image::raster_commands(&bitmap, height));
+    out.push(b'\n');
+    out.push(b'\n');
+    out.extend(feed_and_cut());
     out
 }
 
@@ -1318,9 +1449,27 @@ fn write_refunds_section(out: &mut Vec<u8>, report: &RefundsSummary, currency: &
         }
 
         out.extend(bold(true));
-        out.extend(truncate_line(&format!("Refund #{}  Vno: {}", refund.id, refund.original_sale_id)).as_bytes());
+        out.extend(truncate_line(&format!("Refund {}  Receipt: {}", refund.receipt_no, refund.sale.receipt_no)).as_bytes());
         out.push(b'\n');
         out.extend(bold(false));
+        if let Some(no) = refund.sale.order_no {
+            out.extend(truncate_line(&format!("Order no: {no}")).as_bytes());
+            out.push(b'\n');
+        }
+        out.extend(
+            truncate_line(&format!(
+                "Sale: {} {} {}",
+                refund.sale.created_at,
+                refund.sale.payment_method,
+                format_minor(refund.sale.total_minor)
+            ))
+            .as_bytes(),
+        );
+        out.push(b'\n');
+        if let Some(name) = &refund.sale.cashier_name {
+            out.extend(truncate_line(&format!("Sale cashier: {name}")).as_bytes());
+            out.push(b'\n');
+        }
         out.extend(truncate_line(&refund.created_at).as_bytes());
         out.push(b'\n');
         if let Some(name) = &refund.refunded_by_name {
@@ -1926,6 +2075,7 @@ mod tests {
                 price_at_sale_minor: 500,
                 line_total_minor: 1000,
                 notes: None,
+                deal_contents: None,
             }],
             order_type: None,
             customer_name: None,
@@ -1975,8 +2125,8 @@ mod tests {
             change_minor: Some(62_000),
             payments: vec![crate::db::sales::PaymentPart { method: "cash".into(), amount_minor: 138_000 }],
             items: vec![
-                SaleLine { item_id: 1, item_name: "Half Rotisserie Chicken".into(), qty: 1.0, unit: None, price_at_sale_minor: 125_000, line_total_minor: 125_000, notes: None },
-                SaleLine { item_id: 2, item_name: "COLA NEXT 500ml".into(), qty: 1.0, unit: None, price_at_sale_minor: 13_000, line_total_minor: 13_000, notes: None },
+                SaleLine { item_id: 1, item_name: "Half Rotisserie Chicken".into(), qty: 1.0, unit: None, price_at_sale_minor: 125_000, line_total_minor: 125_000, notes: None, deal_contents: None },
+                SaleLine { item_id: 2, item_name: "COLA NEXT 500ml".into(), qty: 1.0, unit: None, price_at_sale_minor: 13_000, line_total_minor: 13_000, notes: None, deal_contents: None },
             ],
             ..sample_sale()
         };
@@ -2029,7 +2179,7 @@ mod tests {
     }
 
     fn line(id: i64, name: &str, qty: f64, rate_minor: i64) -> SaleLine {
-        SaleLine { item_id: id, item_name: name.into(), qty, unit: None, price_at_sale_minor: rate_minor, line_total_minor: (qty * rate_minor as f64).round() as i64, notes: None }
+        SaleLine { item_id: id, item_name: name.into(), qty, unit: None, price_at_sale_minor: rate_minor, line_total_minor: (qty * rate_minor as f64).round() as i64, notes: None, deal_contents: None }
     }
 
     fn reference_sale() -> Sale {
@@ -2201,7 +2351,17 @@ mod tests {
     fn sample_refund() -> Refund {
         Refund {
             id: 7,
+            receipt_no: "C2-5".into(),
             original_sale_id: 42,
+            sale: crate::db::refunds::SaleRef {
+                sale_id: 42,
+                receipt_no: "C2-12".into(),
+                order_no: Some(9),
+                created_at: "2026-01-02 08:30:00".into(),
+                cashier_name: Some("Sana".into()),
+                payment_method: "card".into(),
+                total_minor: 1500,
+            },
             refunded_by: Some(1),
             refunded_by_name: Some("Owner".into()),
             reason: Some("Customer changed mind".into()),
@@ -2227,11 +2387,13 @@ mod tests {
     }
 
     #[test]
-    fn build_refunds_summary_bytes_includes_vno_items_reason_and_grand_total() {
+    fn build_refunds_summary_bytes_names_receipts_items_reason_and_grand_total() {
         let bytes = build_refunds_summary_bytes(&sample_refunds_summary(), &sample_config());
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("Refunds Report"));
-        assert!(text.contains("Vno: 42"), "original sale id must appear as Vno: {text}");
+        assert!(text.contains("Receipt: C2-12"), "original sale's receipt number must appear: {text}");
+        assert!(text.contains("Refund C2-5"), "{text}");
+        assert!(text.contains("Order no: 9"), "{text}");
         assert!(text.contains("Cola 500ml"));
         assert!(text.contains("Customer changed mind"));
         assert!(text.contains("Owner"), "processed-by name must appear: {text}");
@@ -2489,11 +2651,18 @@ mod tests {
     }
 
     #[test]
-    fn build_refund_bytes_includes_vno_items_and_total() {
+    fn build_refund_bytes_names_the_original_sale_items_and_total() {
         let bytes = build_refund_bytes(&sample_refund(), &sample_config());
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("REFUND"));
-        assert!(text.contains("Vno: 42"), "original sale id must appear as Vno: {text}");
+        assert!(text.contains("Original sale"), "{text}");
+        assert!(text.contains("Receipt: C2-12"), "original sale's receipt number must appear: {text}");
+        assert!(text.contains("Refund C2-5"), "{text}");
+        assert!(text.contains("Order no: 9"), "{text}");
+        assert!(text.contains("Cashier: Sana"), "{text}");
+        assert!(text.contains("Payment: card"), "{text}");
+        assert!(text.contains("PKR 15.00"), "sale total: {text}");
+        assert!(!text.contains("Vno"), "raw ids are gone: {text}");
         assert!(text.contains("Cola 500ml"));
         assert!(text.contains("Customer changed mind"));
         assert!(text.contains("Total Refund"));
@@ -2721,6 +2890,7 @@ mod tests {
                     unit: Some("kg".into()),
                     sold_by_amount: true,
                     amount_minor: 10000,
+                    deal_contents: None,
                 },
                 TokenLine {
                     item_id: 2,
@@ -2729,6 +2899,7 @@ mod tests {
                     unit: None,
                     sold_by_amount: false,
                     amount_minor: 0,
+                    deal_contents: None,
                 },
             ],
         }
@@ -2807,6 +2978,7 @@ mod tests {
             unit: None,
             sold_by_amount: false,
             amount_minor: 0,
+            deal_contents: None,
         }];
 
         let bytes = build_token_bytes(&token, false);
@@ -2835,6 +3007,7 @@ mod tests {
             completed_at: None,
             cancelled_at: None,
             due_minor: 100000,
+            promo_minor: 0,
             discount_minor: 0,
             discount_percent: None,
             tax_exempt: false,
@@ -2858,6 +3031,7 @@ mod tests {
                     qty: 2.0,
                     price_at_order_minor: 50000,
                     notes: Some("No onion".to_string()),
+                    deal_contents: Some("1× Burger, 2× Fries".to_string()),
                     sent_at: Some("2026-10-19 14:30:00".to_string()),
                     status: "active".to_string(),
                     sale_id: None,
@@ -2865,56 +3039,61 @@ mod tests {
             ],
         };
 
+        let text = |order: &crate::db::orders::Order, config: &AppConfig, is_kitchen: bool| {
+            order_token_rows(order, config, is_kitchen).iter().map(Row::text).collect::<Vec<_>>().join("\n")
+        };
+        // The total row: the amount, with the currency, right after its label.
+        let has_row = |text: &str, label: &str, value: &str| text.lines().any(|l| l == format!("{label} {value}"));
+
         // Kitchen ticket
-        let kitchen_bytes = build_order_token_bytes(&order, &sample_config(), true);
-        let kitchen_text = String::from_utf8_lossy(&kitchen_bytes);
-        assert!(kitchen_text.contains("KITCHEN TICKET"));
-        assert!(kitchen_text.contains("TOKEN #5"));
-        assert!(kitchen_text.contains("TYPE: TAKEAWAY"));
+        let kitchen_text = text(&order, &sample_config(), true);
+        assert!(kitchen_text.contains("KITCHEN ORDER"));
+        assert!(kitchen_text.lines().any(|l| l == "5"), "the order number on its own line: {kitchen_text}");
+        assert!(kitchen_text.contains("TAKEAWAY"));
         assert!(kitchen_text.contains("Ali Khan"));
         assert!(kitchen_text.contains("20 min"));
         assert!(kitchen_text.contains("Extra hot sauce"));
-        assert!(kitchen_text.contains("Special Burger"));
-        assert!(kitchen_text.contains("2x"));
+        assert!(kitchen_text.contains("Special Burger 2"), "name and qty: {kitchen_text}");
         assert!(kitchen_text.contains("No onion"));
-        assert!(kitchen_text.contains("TOTAL ITEMS:"));
+        assert!(kitchen_text.contains("1× Burger, 2× Fries"), "a deal's contents: {kitchen_text}");
+        assert!(kitchen_text.contains("Total Qty: 2"));
         assert!(kitchen_text.contains("PREPARE FRESH"));
+        assert!(!kitchen_text.contains("TOTAL ") && !kitchen_text.contains("500"), "no prices in the kitchen: {kitchen_text}");
 
         // Customer token
-        let customer_bytes = build_order_token_bytes(&order, &sample_config(), false);
-        let customer_text = String::from_utf8_lossy(&customer_bytes);
+        let currency = sample_config().currency;
+        let customer_text = text(&order, &sample_config(), false);
         assert!(customer_text.contains("CUSTOMER TOKEN"));
-        assert!(customer_text.contains("2 x 500"), "the unit price: {customer_text}");
-        assert!(customer_text.contains("TOTAL:"), "{customer_text}");
-        assert!(customer_text.contains(&format!("{} 1,050", sample_config().currency)), "1,000 plus 5% tax: {customer_text}");
-        assert!(!kitchen_text.contains("TOTAL:") && !kitchen_text.contains("500"), "no prices in the kitchen: {kitchen_text}");
-        assert!(customer_text.contains("TOKEN #5"));
-        assert!(customer_text.contains("THANK YOU FOR YOUR ORDER"));
-        assert!(!customer_text.contains("DISCOUNT:"), "{customer_text}");
+        assert!(customer_text.contains("1× Burger, 2× Fries"), "a deal's contents: {customer_text}");
+        assert!(customer_text.contains("Special Burger 2 500 1,000"), "qty, unit price, amount: {customer_text}");
+        assert!(has_row(&customer_text, "TOTAL", &format!("{currency} 1,050")), "1,000 plus 5% tax: {customer_text}");
+        assert!(customer_text.lines().any(|l| l == "5"));
+        assert!(customer_text.contains("Thank you for your order"));
+        assert!(!customer_text.contains("Discount"), "{customer_text}");
 
         let discounted = crate::db::orders::Order { discount_minor: 10000, ..order };
         let restaurant = AppConfig { business_type: "restaurant".into(), tax_percent: 10.0, service_charge_percent: 5.0, ..sample_config() };
-        let customer_text = String::from_utf8_lossy(&build_order_token_bytes(&discounted, &restaurant, false)).into_owned();
-        let currency = sample_config().currency;
-        let row = |label: &str, value: &str| two_col(label, &format!("{currency} {value}"));
-        assert!(customer_text.contains(&row("SUBTOTAL:", "1,000")), "{customer_text}");
-        assert!(customer_text.contains(&format!("-{currency} 100")), "{customer_text}");
-        assert!(customer_text.contains(&row("TAX:", "90")), "on the discounted amount: {customer_text}");
-        assert!(customer_text.contains(&row("SERVICE CHARGE:", "45")), "{customer_text}");
-        assert!(customer_text.contains(&row("TOTAL:", "1,035")), "{customer_text}");
+        let customer_text = text(&discounted, &restaurant, false);
+        assert!(has_row(&customer_text, "Subtotal", "1,000"), "{customer_text}");
+        assert!(has_row(&customer_text, "Discount", "-100"), "{customer_text}");
+        assert!(has_row(&customer_text, "Tax", "90"), "on the discounted amount: {customer_text}");
+        assert!(has_row(&customer_text, "Service Charge", "45"), "{customer_text}");
+        assert!(has_row(&customer_text, "TOTAL", &format!("{currency} 1,035")), "{customer_text}");
 
         // The cart's switches off: neither charge is shown or added.
         let waived = crate::db::orders::Order { tax_exempt: true, service_waived: true, ..discounted.clone() };
-        let customer_text = String::from_utf8_lossy(&build_order_token_bytes(&waived, &restaurant, false)).into_owned();
-        assert!(!customer_text.contains("TAX:") && !customer_text.contains("SERVICE CHARGE:"), "{customer_text}");
-        assert!(customer_text.contains(&row("TOTAL:", "900")), "{customer_text}");
+        let customer_text = text(&waived, &restaurant, false);
+        assert!(!customer_text.contains("Tax") && !customer_text.contains("Service Charge"), "{customer_text}");
+        assert!(has_row(&customer_text, "TOTAL", &format!("{currency} 900")), "{customer_text}");
 
         // A store never charges service, whatever percent is left in settings.
         let store = AppConfig { business_type: "retail".into(), ..restaurant };
-        let customer_text = String::from_utf8_lossy(&build_order_token_bytes(&discounted, &store, false)).into_owned();
-        assert!(!customer_text.contains("SERVICE CHARGE:"), "{customer_text}");
-        let kitchen_text = String::from_utf8_lossy(&build_order_token_bytes(&discounted, &sample_config(), true)).into_owned();
-        assert!(!kitchen_text.contains("DISCOUNT:"), "no money in the kitchen: {kitchen_text}");
+        assert!(!text(&discounted, &store, false).contains("Service Charge"));
+        assert!(!text(&discounted, &sample_config(), true).contains("Discount"), "no money in the kitchen");
+
+        // Printed as a picture, then cut.
+        let bytes = build_order_token_bytes(&discounted, &sample_config(), true);
+        assert!(bytes.windows(4).any(|w| w == [GS, b'v', b'0', 0]));
     }
 
     /// The data size of each `GS v 0` image in a job, walking it the way a

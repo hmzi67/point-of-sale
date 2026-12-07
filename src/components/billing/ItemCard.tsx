@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Flame, Minus, Plus } from "lucide-react";
 import { categoryIcon } from "../../utils/categoryIcon";
 import { categoryColor } from "../../utils/categoryColor";
@@ -28,7 +29,9 @@ interface ItemCardProps {
  * type an amount (see `useFastBillingHotkeys`/`ItemAmountEntryModal`), or by
  * using the stepper here/there like any other line.
  */
-export function ItemCard({ item, currency, isBestSeller = false, dealSummary }: ItemCardProps) {
+// Memoized: Billing re-renders on every cart change or tender keystroke, and
+// without this every card in the grid re-rendered with it.
+export const ItemCard = memo(function ItemCard({ item, currency, isBestSeller = false, dealSummary }: ItemCardProps) {
   const hasDiscount = item.sellPriceMinor < item.priceMinor;
   const outOfStock = item.stockQty <= 0;
   const color = categoryColor(item.categoryId);
@@ -171,4 +174,4 @@ export function ItemCard({ item, currency, isBestSeller = false, dealSummary }: 
       </div>
     </div>
   );
-}
+});

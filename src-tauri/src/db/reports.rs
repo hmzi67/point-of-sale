@@ -627,43 +627,19 @@ pub fn get_refunds_summary(
 ) -> Result<RefundsSummary, ReportError> {
     let (start_ts, end_ts) = validate_range(start_date, end_date)?;
 
-    let mut header_stmt = conn.prepare(
-        "SELECT r.id, r.original_sale_id, r.refunded_by, u.name, r.reason,
-                r.total_refund_amount_minor, r.created_at
-           FROM refunds r
-           LEFT JOIN users u ON u.id = r.refunded_by
-          WHERE r.created_at >= ?1 AND r.created_at <= ?2
-          ORDER BY r.created_at DESC, r.id DESC",
-    )?;
-    #[allow(clippy::type_complexity)]
-    let headers: Vec<(i64, i64, Option<i64>, Option<String>, Option<String>, i64, String)> = header_stmt
-        .query_map(params![start_ts, end_ts], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?))
-        })?
+    let ids = conn
+        .prepare("SELECT id FROM refunds WHERE created_at >= ?1 AND created_at <= ?2 ORDER BY created_at DESC, id DESC")?
+        .query_map(params![start_ts, end_ts], |row| row.get::<_, i64>(0))?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut item_stmt = conn.prepare(refunds::REFUND_LINES_SQL)?;
-
-    let mut refunds = Vec::with_capacity(headers.len());
-    let mut grand_total_refunded_minor: i64 = 0;
-    for (id, original_sale_id, refunded_by, refunded_by_name, reason, total_refund_amount_minor, created_at) in headers
-    {
-        let items = item_stmt
-            .query_map(params![id], refunds::refund_line_from_row)?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        grand_total_refunded_minor += total_refund_amount_minor;
-        refunds.push(Refund {
-            id,
-            original_sale_id,
-            refunded_by,
-            refunded_by_name,
-            reason,
-            total_refund_amount_minor,
-            created_at,
-            items,
-        });
+    let mut refunds = Vec::with_capacity(ids.len());
+    for id in ids {
+        refunds.push(refunds::get_refund(conn, id).map_err(|e| match e {
+            refunds::RefundError::Sqlite(e) => ReportError::Sqlite(e),
+            other => ReportError::InvalidDateRange(other.to_string()),
+        })?);
     }
+    let grand_total_refunded_minor = refunds.iter().map(|r| r.total_refund_amount_minor).sum();
 
     Ok(RefundsSummary {
         start_date: start_date.to_string(),

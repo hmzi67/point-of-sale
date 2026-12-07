@@ -44,7 +44,8 @@ import { getDeliveryReport } from "../services/deliveryService";
 import { getCategories } from "../services/inventoryService";
 import { reportWarning } from "../services/logService";
 import { getProductSalesSummary, getRefundsSummary, getTableSalesSummary } from "../services/reportsService";
-import { useReportsStore } from "../store";
+import { useAuthStore, useReportsStore } from "../store";
+import { isAdminRole } from "../utils/permissions";
 import type {
   Category,
   DashboardSummary,
@@ -88,6 +89,7 @@ const chartFallback = <div className="h-[21rem] animate-pulse rounded-2xl border
 
 export function ReportsPage() {
   const { config } = useAppConfig();
+  const role = useAuthStore((state) => state.user?.role);
   const tablesEnabled = useModuleEnabled("tables");
   const deliveryEnabled = useModuleEnabled("delivery");
 
@@ -343,7 +345,13 @@ export function ReportsPage() {
       ) : (
         <>
           {refundsError && <p className="rounded-md bg-danger-soft px-3 py-2 text-sm text-danger-text">{refundsError}</p>}
-          <RefundsTable data={refundsSummary} currency={config.currency} isLoading={isLoadingRefunds} />
+          <RefundsTable
+            data={refundsSummary}
+            currency={config.currency}
+            isLoading={isLoadingRefunds}
+            config={config}
+            canPrint={!!role && isAdminRole(role)}
+          />
         </>
       )}
     </section>

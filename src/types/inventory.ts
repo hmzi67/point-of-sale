@@ -69,6 +69,11 @@ export interface Item {
   toppingCategoryId: number | null;
   /** This item is itself a topping (its category is a topping group). */
   isTopping: boolean;
+  /** "Buy `promoBuyQty` get `promoFreeQty` free" of `promoFreeItemId` (null =
+   * this item). All `null` = no offer. See `utils/promotions.ts`. */
+  promoBuyQty: number | null;
+  promoFreeQty: number | null;
+  promoFreeItemId: number | null;
   subCategoryId: number | null;
   manufacturerId: number | null;
   locationId: number | null;
@@ -85,6 +90,11 @@ export interface Item {
   onlineOnly: boolean;
   /** Offline, sold only from this counter's share of the stock. */
   offlineQuota: boolean;
+  /** Deals only: weekday bitmask (Mon=1 … Sun=64); null/0 = every day. */
+  dealDays: number | null;
+  /** Deals only: daily window "HH:MM"; both null = all day. */
+  dealTimeFrom: string | null;
+  dealTimeTo: string | null;
 }
 
 export interface DealComponent {
@@ -107,6 +117,9 @@ export interface DealInput {
   counterId: number | null;
   discountPercent: number;
   isActive: boolean;
+  dealDays: number | null;
+  dealTimeFrom: string | null;
+  dealTimeTo: string | null;
   components: { itemId: number; qty: number }[];
 }
 
@@ -127,6 +140,9 @@ export interface ItemInput {
   /** Counter this item's token prints to, or `null` for a token-less item. */
   counterId: number | null;
   toppingCategoryId: number | null;
+  promoBuyQty: number | null;
+  promoFreeQty: number | null;
+  promoFreeItemId: number | null;
   /** Per-product discount percent, 0 = none. */
   discountPercent: number;
   onlineOnly: boolean;

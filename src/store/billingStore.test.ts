@@ -31,8 +31,14 @@ function item(overrides: Partial<Item> = {}): Item {
     isService: false,
     discountPercent: 0,
     isDeal: false,
+    promoBuyQty: null,
+    promoFreeQty: null,
+    promoFreeItemId: null,
     onlineOnly: false,
     offlineQuota: false,
+    dealDays: null,
+    dealTimeFrom: null,
+    dealTimeTo: null,
     ...overrides,
   };
   return { ...base, sellPriceMinor: overrides.sellPriceMinor ?? base.priceMinor };

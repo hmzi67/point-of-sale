@@ -502,3 +502,9 @@ textarea {
   color: #000;
   font-family: "Arimo", Arial, sans-serif;
 }
+
+/* The indeterminate bar on the Welcome page while a business downloads. */
+@keyframes welcome-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}

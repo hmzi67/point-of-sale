@@ -100,6 +100,8 @@ pub struct SaleLine {
     pub price_at_sale_minor: i64,
     pub line_total_minor: i64,
     pub notes: Option<String>,
+    /// "1× Burger, 2× Fries" for a deal line, read live from `deal_items`; not stored.
+    pub deal_contents: Option<String>,
 }
 
 /// A completed sale plus everything a receipt needs — one round trip covers
@@ -566,8 +568,10 @@ fn load_sale(conn: &Connection, id: i64) -> Result<Option<Sale>, rusqlite::Error
         .query_map(params![id], |row| {
             let qty: f64 = row.get(2)?;
             let price_at_sale_minor: i64 = row.get(3)?;
+            let item_id: i64 = row.get(0)?;
             Ok(SaleLine {
-                item_id: row.get(0)?,
+                deal_contents: super::deals::contents(conn, item_id),
+                item_id,
                 item_name: row.get(1)?,
                 qty,
                 unit: row.get(5)?,
@@ -805,6 +809,9 @@ mod tests {
                 discount_percent: 0.0,
                 online_only: false,
                 offline_quota: false,
+                promo_buy_qty: None,
+                promo_free_qty: None,
+                promo_free_item_id: None,
             },
         )
         .unwrap();

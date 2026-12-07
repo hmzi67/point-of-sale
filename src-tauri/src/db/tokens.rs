@@ -55,6 +55,8 @@ pub struct TokenLine {
     /// weight to prepare while the cashier/customer can double check the
     /// amount matches what was asked for.
     pub amount_minor: i64,
+    /// "1× Burger, 2× Fries" for a deal line, read live from `deal_items`; not stored.
+    pub deal_contents: Option<String>,
 }
 
 /// Everything still un-tokenized for one counter, on one table order.
@@ -225,6 +227,7 @@ fn group_by_counter(
             unit,
             sold_by_amount,
             amount_minor: super::sales::line_total_minor(price_minor, qty),
+            deal_contents: super::deals::contents(conn, item_id),
         });
     }
 
@@ -446,8 +449,10 @@ fn load_token(conn: &Connection, token_id: i64) -> Result<TokenSummary, TokenErr
             let qty: f64 = row.get(2)?;
             let sold_by_amount: bool = row.get(4)?;
             let price_minor: i64 = row.get(5)?;
+            let item_id: i64 = row.get(0)?;
             Ok(TokenLine {
-                item_id: row.get(0)?,
+                deal_contents: super::deals::contents(conn, item_id),
+                item_id,
                 item_name: row.get(1)?,
                 qty,
                 unit: row.get(3)?,
@@ -621,6 +626,7 @@ mod tests {
             unit: None,
             sold_by_amount: false,
             amount_minor: 1000,
+            deal_contents: None,
         }];
 
         // Shift 1

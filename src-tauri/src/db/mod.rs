@@ -20,6 +20,7 @@ pub mod license;
 pub mod modules;
 pub mod orders;
 pub mod product_owner;
+pub mod promotions;
 pub mod purchasing;
 pub mod refunds;
 pub mod reports;

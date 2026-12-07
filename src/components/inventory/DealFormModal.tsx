@@ -5,6 +5,7 @@ import { useIsRestaurant } from "../../hooks/useAppConfig";
 import { useInventoryStore } from "../../store";
 import { sellPriceMinor } from "../../utils/billingTotals";
 import { decimalToMinor, formatMinor, minorToDecimal } from "../../utils/format";
+import { WEEKDAY_LABELS } from "../../utils/deals";
 import { runAction } from "../../utils/runAction";
 import type { Item } from "../../types";
 import { Field, ModalCard, inputClass, primaryButtonClass, secondaryButtonClass } from "../ui/ModalCard";
@@ -31,6 +32,9 @@ export function DealFormModal({ dealId, currency, onClose, onSaved }: { dealId: 
   const [counterId, setCounterId] = useState<number | null>(null);
   const [description, setDescription] = useState("");
   const [isActive, setIsActive] = useState(true);
+  const [days, setDays] = useState(0);
+  const [timeFrom, setTimeFrom] = useState("");
+  const [timeTo, setTimeTo] = useState("");
   const [lines, setLines] = useState<Line[]>([]);
   const [search, setSearch] = useState("");
   const [isAddingItem, setIsAddingItem] = useState(false);
@@ -53,6 +57,9 @@ export function DealFormModal({ dealId, currency, onClose, onSaved }: { dealId: 
       setCounterId(deal.counterId);
       setDescription(deal.description ?? "");
       setIsActive(deal.isActive);
+      setDays(deal.dealDays ?? 0);
+      setTimeFrom(deal.dealTimeFrom ?? "");
+      setTimeTo(deal.dealTimeTo ?? "");
       setLines(deal.components.map((c) => ({ itemId: c.itemId, qty: String(c.qty) })));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -86,6 +93,7 @@ export function DealFormModal({ dealId, currency, onClose, onSaved }: { dealId: 
     if (!Number.isFinite(priceValue) || priceValue < 0) return setError("Enter a valid deal price.");
     if (!Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100) return setError("Discount must be between 0 and 100%.");
     if (lines.length === 0) return setError("Add at least one item to the deal.");
+    if (!timeFrom !== !timeTo) return setError("Set both From and To, or leave both empty.");
     const components = lines.map((l) => ({ itemId: l.itemId, qty: Number(l.qty) }));
     if (components.some((c) => !Number.isFinite(c.qty) || c.qty <= 0)) return setError("Each item needs a quantity above zero.");
 
@@ -98,6 +106,9 @@ export function DealFormModal({ dealId, currency, onClose, onSaved }: { dealId: 
         counterId,
         discountPercent,
         isActive,
+        dealDays: days || null,
+        dealTimeFrom: timeFrom || null,
+        dealTimeTo: timeTo || null,
         components,
       });
       onSaved(saved.name);
@@ -145,6 +156,27 @@ export function DealFormModal({ dealId, currency, onClose, onSaved }: { dealId: 
                 <input value={description} onChange={(e) => setDescription(e.target.value)} className={inputClass} />
               </Field>
             </div>
+
+            <section className="space-y-2">
+              <h4 className="text-sm font-semibold text-fg">Available</h4>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {WEEKDAY_LABELS.map((label, i) => (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-pressed={(days & (1 << i)) !== 0}
+                    onClick={() => setDays((d) => d ^ (1 << i))}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${(days & (1 << i)) !== 0 ? "border-accent bg-accent-soft text-accent-text" : "border-line bg-surface text-fg-muted hover:bg-surface-2"}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <input type="time" value={timeFrom} onChange={(e) => setTimeFrom(e.target.value)} aria-label="Available from" className="ml-2 rounded-lg border border-line-strong bg-surface px-2 py-1 text-sm" />
+                <span className="text-xs text-fg-muted">to</span>
+                <input type="time" value={timeTo} onChange={(e) => setTimeTo(e.target.value)} aria-label="Available until" className="rounded-lg border border-line-strong bg-surface px-2 py-1 text-sm" />
+              </div>
+              <p className="text-xs text-fg-muted">No days picked = every day. No times = all day.</p>
+            </section>
 
             <section className="space-y-2">
               <div className="flex items-center justify-between gap-2">

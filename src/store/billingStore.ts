@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { CheckoutMode, Customer, DeliveryDetails, Item, ParkedCartLine } from "../types";
 import { defaultDueDate, type SplitRow } from "../utils/checkoutPayments";
+import { isDealAvailable } from "../utils/deals";
 import { minorToDecimal, roundQty } from "../utils/format";
 
 export interface CartEntry {
@@ -35,6 +36,11 @@ export interface CartEntry {
   discountPercent: number;
   /** Copied from `Item` — the line is a deal (bundle). */
   isDeal: boolean;
+  /** Copied from `Item` — its "buy X get Y free" offer (null = none). The
+   * cart totals read it off every line, so a resumed cart needs no lookup. */
+  promoBuyQty: number | null;
+  promoFreeQty: number | null;
+  promoFreeItemId: number | null;
 }
 
 /** A new cart line for `item` at `qty`, charged at its discounted price —
@@ -48,6 +54,9 @@ function newEntry(item: Item, qty: number): CartEntry {
     listPriceMinor: item.priceMinor,
     discountPercent: item.discountPercent,
     isDeal: item.isDeal,
+    promoBuyQty: item.promoBuyQty,
+    promoFreeQty: item.promoFreeQty,
+    promoFreeItemId: item.promoFreeItemId,
     stockQty: item.stockQty,
     imagePath: item.imagePath,
     qty,
@@ -143,6 +152,9 @@ interface BillingState {
   /** Bumped every time the draft is cleared (completed, held or reset), so
    * the checkout header re-reads the shift's next order number. */
   draftGeneration: number;
+  /** A refusal the cashier should see (e.g. a deal outside its hours); BillingPage shows and clears it. */
+  notice: string | null;
+  setNotice: (notice: string | null) => void;
 
   /** Quick-add: +1 to an existing line (keeping its notes), or a fresh line
    * at qty 1. Used by the barcode-scan/search path and the item card's
@@ -244,6 +256,8 @@ export const useBillingStore = create<BillingState>((set) => ({
   paymentMethod: "cash" as CheckoutMode,
   dueDate: defaultDueDate(),
   draftGeneration: 0,
+  notice: null,
+  setNotice: (notice) => set({ notice }),
   amountEntryItem: null,
   toppingPicker: null,
   openToppingPicker: (itemName, groupId) => set({ toppingPicker: { itemName, groupId } }),
@@ -255,6 +269,11 @@ export const useBillingStore = create<BillingState>((set) => ({
 
   addItem: (item) => {
     if (item.stockQty <= 0) return;
+    // shortcut: enforced in the UI only (a cashier can discount anyway); add a Rust check in create_sale if it must be strict.
+    if (!isDealAvailable(item, new Date())) {
+      set({ notice: `${item.name} is not available right now.` });
+      return;
+    }
 
     set((state) => {
       const existing = state.cart[item.id];

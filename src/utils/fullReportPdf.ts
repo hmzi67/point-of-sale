@@ -144,9 +144,9 @@ export function buildFullReportPdf(report: FullReport, config: AppConfig): jsPDF
     autoTable(doc, {
       startY: y,
       margin: { left: margin, right: margin },
-      head: [["Vno", "Item(s)", "Reason", "By", "Date", "Amount"]],
+      head: [["Receipt", "Item(s)", "Reason", "By", "Date", "Amount"]],
       body: report.refunds.refunds.map((refund) => [
-        String(refund.originalSaleId),
+        refund.sale.receiptNo,
         refund.items.map((line) => `${line.itemName} x${line.qtyRefunded}`).join(", "),
         refund.reason ?? "—",
         refund.refundedByName ?? "—",
@@ -155,7 +155,7 @@ export function buildFullReportPdf(report: FullReport, config: AppConfig): jsPDF
       ]),
       styles: A4_TABLE_STYLES.styles,
       headStyles: A4_TABLE_STYLES.headStyles,
-      columnStyles: { 0: { cellWidth: 14 }, 5: { halign: "right" } },
+      columnStyles: { 0: { cellWidth: 20 }, 5: { halign: "right" } },
       theme: "striped",
       foot: [["", "", "", "", "Total Refunded", money(report.refunds.grandTotalRefundedMinor)]],
       footStyles: A4_TABLE_STYLES.footStyles,

@@ -11,6 +11,10 @@ use ab_glyph::{point, Font, FontRef, PxScale, ScaleFont, VariableFont};
 use super::layout::LINE_WIDTH;
 
 const FONT: &[u8] = include_bytes!("../../fonts/Arimo.ttf");
+/// Inter (SIL OFL, `fonts/Inter-OFL.txt`) for the order tokens: a plain
+/// sans-serif whose 6 and 9 stay open, so a thermal head thickening the
+/// strokes can't close them into an 8 the way it did Arimo's narrow 6.
+const TOKEN_FONT: &[u8] = include_bytes!("../../fonts/Inter.ttf");
 
 /// Printable width in dots: the measured 42 columns × 12 dots of Font A
 /// (see `layout`'s module doc comment) — the real width of the client
@@ -78,6 +82,8 @@ pub enum Row {
     Pair { label: String, value: String, size: f32 },
     /// Text centred between two dashed runs: `------ text ------`.
     Banner { text: String, size: f32 },
+    /// Bold white text centred on a full-width black bar (a token's title).
+    Inverted { text: String, size: f32 },
     Rule(Rule),
     /// A thin rule `width` dots wide, centred (the one under the logo).
     ShortRule(usize),
@@ -88,7 +94,7 @@ impl Row {
     /// Every word on the row, for tests and logs.
     pub fn text(&self) -> String {
         match self {
-            Row::Text { text, .. } | Row::Banner { text, .. } => text.clone(),
+            Row::Text { text, .. } | Row::Banner { text, .. } | Row::Inverted { text, .. } => text.clone(),
             Row::Cells { cells, .. } | Row::ItemLine { cells, .. } => cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" "),
             Row::Pair { label, value, .. } => format!("{label} {value}"),
             Row::Rule(_) | Row::ShortRule(_) | Row::Gap(_) => String::new(),
@@ -103,7 +109,16 @@ struct Fonts {
 
 impl Fonts {
     fn load() -> Self {
-        let mut regular = FontRef::try_from_slice(FONT).expect("bundled font parses");
+        Self::weighted(FONT)
+    }
+
+    /// The order tokens' font (see `TOKEN_FONT`).
+    fn token() -> Self {
+        Self::weighted(TOKEN_FONT)
+    }
+
+    fn weighted(data: &'static [u8]) -> Self {
+        let mut regular = FontRef::try_from_slice(data).expect("bundled font parses");
         let mut bold = regular.clone();
         // A touch heavier than the font's 400: a thermal head prints thin
         // strokes faintly, and the driver-printed slips this copies read heavy.
@@ -304,6 +319,21 @@ fn draw_row(canvas: &mut Canvas, fonts: &Fonts, row: &Row) {
                 }
             }
         }
+        Row::Inverted { text, size } => {
+            let font = fonts.pick(true);
+            let pad = 6;
+            let top = canvas.grow(line_height(*size) + 2 * pad);
+            canvas.fill(full.0 as usize, full.1 as usize, top, canvas.height);
+            let text = fit(font, *size, text, full.1 - full.0 - 16.0);
+            // Drawn apart, then cut out of the bar: the paper shows through the letters.
+            let mut glyphs = Canvas::new(canvas.width);
+            let line = glyphs.grow(line_height(*size));
+            draw_text(&mut glyphs, font, *size, place(Align::Center, full.0, full.1, text_width(font, *size, &text)), line, &text);
+            for (i, coverage) in glyphs.ink.iter().enumerate() {
+                let px = &mut canvas.ink[(top + pad) * canvas.width + i];
+                *px = (*px).min(255 - coverage);
+            }
+        }
         Row::Rule(rule) => {
             // Light strokes with room around them: a 2-dot line (3 when
             // thick), 7 dots of paper above and below.
@@ -391,13 +421,21 @@ fn draw_stamp(canvas: &mut Canvas, fonts: &Fonts, text: &str) {
 /// (PAID, UNPAID…) behind the item and totals area when given. Returns the
 /// bitmap and its height in rows.
 pub fn render(rows: &[Row], stamp: Option<&str>) -> (Vec<u8>, usize) {
-    let fonts = Fonts::load();
+    render_in(&Fonts::load(), rows, stamp)
+}
+
+/// [`render`] in the tokens' font (Inter), with no stamp: the order tokens.
+pub fn render_token(rows: &[Row]) -> (Vec<u8>, usize) {
+    render_in(&Fonts::token(), rows, None)
+}
+
+fn render_in(fonts: &Fonts, rows: &[Row], stamp: Option<&str>) -> (Vec<u8>, usize) {
     let mut canvas = Canvas::new(WIDTH_PX);
     for row in rows {
-        draw_row(&mut canvas, &fonts, row);
+        draw_row(&mut canvas, fonts, row);
     }
     if let Some(text) = stamp {
-        draw_stamp(&mut canvas, &fonts, text);
+        draw_stamp(&mut canvas, fonts, text);
     }
     let width_bytes = WIDTH_PX.div_ceil(8);
     let mut bitmap = vec![0u8; width_bytes * canvas.height];
@@ -477,6 +515,24 @@ mod tests {
         let width_bytes = WIDTH_PX.div_ceil(8);
         let first_rows = 40 * width_bytes; // the shop name, above the first thick rule
         assert_eq!(&plain[..first_rows], &stamped[..first_rows], "nothing stamped outside the item area");
+    }
+
+    #[test]
+    fn an_inverted_bar_is_mostly_ink_with_the_letters_left_white() {
+        let row = |text: &str| render(&[Row::Inverted { text: text.into(), size: SIZE_TITLE }], None);
+        let count = |b: &[u8]| b.iter().map(|byte| byte.count_ones()).sum::<u32>();
+        let (empty, height) = row("");
+        let (titled, _) = row("KITCHEN");
+        assert!(count(&empty) as usize > WIDTH_PX * height * 9 / 10, "a solid bar");
+        assert!(count(&titled) < count(&empty), "the title is cut out of it");
+    }
+
+    #[test]
+    fn the_token_font_has_every_character_a_token_prints() {
+        let fonts = Fonts::token();
+        for c in "0123456789,.-:#()»·%ABCZabcz ".chars() {
+            assert_ne!(fonts.bold.glyph_id(c).0, 0, "missing {c:?}");
+        }
     }
 
     #[test]

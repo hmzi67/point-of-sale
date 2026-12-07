@@ -472,6 +472,8 @@ pub fn run() {
             commands::refunds_get_sale,
             commands::refunds_create,
             commands::refunds_get,
+            commands::refunds_list_for_sale,
+            commands::refunds_find_sales,
             commands::refunds_print_thermal,
             commands::shifts_get_open,
             commands::shifts_open,

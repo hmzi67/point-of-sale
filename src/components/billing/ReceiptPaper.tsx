@@ -112,11 +112,13 @@ export function ReceiptPaper({ sale, config, tablesEnabled, logoUrl }: ReceiptPa
                   <span className="text-center">0</span>
                   <span className="text-right">{receiptAmount(line.lineTotalMinor)}</span>
                 </div>
+                {line.dealContents && <p className="text-[12px]">{line.dealContents}</p>}
                 {line.notes?.trim() && <p className="text-[12px]">({line.notes.trim()})</p>}
               </li>
             ) : (
               <li key={`${line.itemId}-${i}`} className={`py-1 ${i > 0 ? "border-t border-dotted border-current" : ""}`}>
                 <p className="font-bold">{line.itemName}</p>
+                {line.dealContents && <p className="text-[12px]">{line.dealContents}</p>}
                 {line.notes?.trim() && <p className="text-[12px]">({line.notes.trim()})</p>}
                 <div className={`${ITEM_GRID} tabular-nums`}>
                   <span>{formatQty(line.qty, line.unit)}</span>

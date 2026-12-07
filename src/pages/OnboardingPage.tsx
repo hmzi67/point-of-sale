@@ -6,6 +6,8 @@ import { useAppStore, useLicenseStore, useModuleStore } from "../store";
 import type { BusinessType } from "../types";
 import { BUSINESS_TYPES } from "../utils/businessType";
 import { runAction } from "../utils/runAction";
+import { reportWarning } from "../services/logService";
+import { getWorkspaceInfo, uploadToWorkspace } from "../services/workspaceService";
 
 const CURRENCY_SUGGESTIONS = ["PKR", "USD", "INR", "AED", "GBP", "EUR"];
 
@@ -79,6 +81,16 @@ export function OnboardingPage() {
       await toggleModule("tables", true);
     } else {
       await loadModules();
+    }
+
+    // This PC joined the key's business with no data in it yet (Welcome page):
+    // what was just set up becomes the business's first data, and this PC its
+    // first counter. A failure is not fatal — Settings → Business & counters
+    // offers the same upload again.
+    try {
+      if ((await getWorkspaceInfo()).mode === "pending") await uploadToWorkspace();
+    } catch (uploadError) {
+      reportWarning(`onboarding: could not upload the business data yet: ${(uploadError as Error).message}`);
     }
 
     navigate("/settings", { replace: true });

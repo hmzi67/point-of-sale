@@ -14,6 +14,7 @@ use super::engine::{PullPage, PushResponse};
 use crate::license::client::{api_base, clean_server_message, shared_client, transport_error};
 
 const TOKEN_HEADER: &str = "X-Terminal-Token";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum WsError {
@@ -137,7 +138,8 @@ pub async fn register(
     install_id: &str,
     name: Option<&str>,
 ) -> Result<Registration, WsError> {
-    send(client()?.post(url("pos-terminal-register.php")).json(&json!({
+    // Connecting is a one-off a person waits for; a slow shop line needs more than the default 8 s.
+    send(client()?.post(url("pos-terminal-register.php")).timeout(CONNECT_TIMEOUT).json(&json!({
         "license_key": license_key,
         "machine_fingerprint": fingerprint,
         "install_id": install_id,
@@ -150,7 +152,7 @@ pub async fn register(
 
 /// `claim_seed` | `complete_seed` | `joined` | `rename`.
 pub async fn action(token: &str, action: &str, name: Option<&str>) -> Result<WorkspaceStatus, WsError> {
-    send(client()?.post(url("pos-workspace.php")).header(TOKEN_HEADER, token).json(&json!({ "action": action, "name": name }))).await
+    send(client()?.post(url("pos-workspace.php")).header(TOKEN_HEADER, token).timeout(CONNECT_TIMEOUT).json(&json!({ "action": action, "name": name }))).await
 }
 
 pub async fn push(token: &str, body: &Value) -> Result<PushResponse, WsError> {

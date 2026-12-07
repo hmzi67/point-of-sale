@@ -193,6 +193,9 @@ fn add_item(conn: &Connection, entry: &ItemEntry, new: &NewItem, photo: &str) {
         discount_percent: 0.0,
         online_only: false,
         offline_quota: false,
+        promo_buy_qty: None,
+        promo_free_qty: None,
+        promo_free_item_id: None,
     };
     items::add_item(conn, input).map_err(|e| e.to_string()).expect("add item");
 }

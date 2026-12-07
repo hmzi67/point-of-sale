@@ -615,6 +615,10 @@ pub fn replace_with_staged(conn: &Connection, last: &PullPage) -> Result<ApplySt
     if users == 0 {
         return Err(ReplaceError::NoUsers);
     }
+    // A business that has data was set up by its first counter, so a counter
+    // joining it has nothing left to set up: no wizard, no vendor password
+    // (the licence server already decided this device may join).
+    conn.execute("UPDATE app_config SET onboarding_completed = 1 WHERE id = 1", [])?;
     Ok(stats)
 }
 

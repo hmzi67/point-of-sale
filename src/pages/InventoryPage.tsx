@@ -1,5 +1,6 @@
 import { Boxes, LockKeyhole, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { BarcodeLabelsModal } from "../components/inventory/BarcodeLabelsModal";
 import { CategoryManagerModal } from "../components/inventory/CategoryManagerModal";
 import { CsvImportModal } from "../components/inventory/CsvImportModal";
@@ -25,6 +26,7 @@ import { runAction } from "../utils/runAction";
 export function InventoryPage() {
   const role = useAuthStore((state) => state.user?.role ?? "cashier");
   const isReadOnly = isModuleReadOnlyFor(role, "inventory");
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const items = useInventoryStore((state) => state.items);
   const isLoading = useInventoryStore((state) => state.isLoading);
@@ -42,7 +44,13 @@ export function InventoryPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [adjustingItem, setAdjustingItem] = useState<Item | null>(null);
-  const [openTool, setOpenTool] = useState<"stockTake" | "movements" | "labels" | "categories" | "deals" | null>(null);
+  const [openTool, setOpenTool] = useState<"stockTake" | "movements" | "labels" | "categories" | "deals" | null>(
+    searchParams.get("tool") === "deals" && !isReadOnly ? "deals" : null,
+  );
+  // The sidebar's Deals entry lands here while Inventory may already be open.
+  useEffect(() => {
+    if (searchParams.get("tool") === "deals" && !isReadOnly) setOpenTool("deals");
+  }, [searchParams, isReadOnly]);
 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
@@ -241,7 +249,7 @@ export function InventoryPage() {
       )}
       {openTool === "stockTake" && <StockTakeModal currency={config.currency} onSaved={() => void load()} onClose={() => setOpenTool(null)} />}
       {openTool === "categories" && <CategoryManagerModal onClose={() => setOpenTool(null)} />}
-      {openTool === "deals" && <DealsModal currency={config.currency} onClose={() => setOpenTool(null)} onChanged={() => void load()} />}
+      {openTool === "deals" && <DealsModal currency={config.currency} onClose={() => { setOpenTool(null); setSearchParams({}, { replace: true }); }} onChanged={() => void load()} />}
       {openTool === "movements" && <StockMovementsModal currency={config.currency} onClose={() => setOpenTool(null)} />}
       {openTool === "labels" && (
         <BarcodeLabelsModal
