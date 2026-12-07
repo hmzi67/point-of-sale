@@ -441,6 +441,12 @@ export function ActiveOrdersDrawer({
                           <span>-{formatMinor(order.discountMinor, currency)}</span>
                         </li>
                       )}
+                      {order.promoMinor > 0 && (
+                        <li className="flex justify-between font-medium text-success-text">
+                          <span>Offer</span>
+                          <span>-{formatMinor(order.promoMinor, currency)}</span>
+                        </li>
+                      )}
                     </ul>
                   </div>
 

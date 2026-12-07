@@ -52,6 +52,8 @@ export interface SaleLine {
   priceAtSaleMinor: number;
   lineTotalMinor: number;
   notes: string | null;
+  /** "1× Burger, 2× Fries" on a deal line (read live, not as sold). */
+  dealContents?: string | null;
 }
 
 /** A completed sale plus everything a receipt needs. */

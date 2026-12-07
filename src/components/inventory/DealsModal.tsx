@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Gift, Pencil, Plus, Trash2 } from "lucide-react";
 import { listDeals } from "../../services/inventoryService";
 import { useInventoryStore } from "../../store";
-import { dealSummary } from "../../utils/deals";
+import { dealHours, dealSummary } from "../../utils/deals";
 import { formatMinor } from "../../utils/format";
 import { runAction } from "../../utils/runAction";
 import type { Deal } from "../../types";
@@ -52,6 +52,7 @@ export function DealsModal({ currency, onClose, onChanged }: { currency: string;
                       {deal.discountPercent > 0 && <span className="rounded bg-danger-soft px-1.5 py-px text-[10px] font-semibold text-danger-text">-{deal.discountPercent}%</span>}
                     </p>
                     <p className="truncate text-xs text-fg-muted">{dealSummary(deal)}</p>
+                    {dealHours(deal) && <p className="truncate text-xs text-accent-text">{dealHours(deal)}</p>}
                   </div>
                   <span className="shrink-0 text-sm font-semibold tabular-nums text-fg">{formatMinor(deal.sellPriceMinor, currency)}</span>
                   <button type="button" onClick={() => setEditing(deal.id)} aria-label={`Edit ${deal.name}`} className="rounded-lg p-1.5 text-fg-muted hover:bg-surface-2">

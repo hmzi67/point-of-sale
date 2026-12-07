@@ -1135,6 +1135,9 @@ fn a_deal_and_a_product_discount_reach_the_other_counter_and_a_deal_sale_moves_c
             counter_id: None,
             discount_percent: 0.0,
             is_active: true,
+            deal_days: None,
+            deal_time_from: None,
+            deal_time_to: None,
             components: vec![
                 crate::db::deals::DealComponentInput { item_id: burger_here, qty: 1.0 },
                 crate::db::deals::DealComponentInput { item_id: fries_here, qty: 2.0 },

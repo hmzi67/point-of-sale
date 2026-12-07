@@ -1,5 +1,6 @@
 import type { CartEntry, DiscountMode } from "../store/billingStore";
 import { decimalToMinor } from "./format";
+import { promoDiscountMinor, ruleOf } from "./promotions";
 
 /**
  * One line's money: price × qty rounded back to whole minor units, exactly as
@@ -21,7 +22,12 @@ export function sellPriceMinor(priceMinor: number, discountPercent: number): num
 
 export interface CartTotals {
   subtotalMinor: number;
+  /** Everything taken off the subtotal: `manualDiscountMinor` + `promoMinor`. */
   discountMinor: number;
+  /** The typed discount alone — what a held order / parked table stores. */
+  manualDiscountMinor: number;
+  /** "Buy X get Y free" offers (`utils/promotions.ts`). */
+  promoMinor: number;
   taxMinor: number;
   /** subtotal - discount, i.e. what tax and service charge are calculated on. */
   taxableMinor: number;
@@ -63,12 +69,16 @@ export function computeCartTotals(
     discountMode === "percent"
       ? Math.round((subtotalMinor * discountValue) / 100)
       : decimalToMinor(discountValue);
-  const discountMinor = Math.max(0, Math.min(rawDiscountMinor, subtotalMinor));
+  const promoMinor = promoDiscountMinor(
+    cart.map((l) => ({ itemId: l.itemId, qty: l.qty, unitMinor: l.priceMinor, byAmount: l.soldByAmount, rule: ruleOf(l) })),
+  );
+  const manualDiscountMinor = Math.max(0, Math.min(rawDiscountMinor, subtotalMinor - promoMinor));
+  const discountMinor = manualDiscountMinor + promoMinor;
 
   const taxableMinor = subtotalMinor - discountMinor;
   const taxMinor = Math.round((taxableMinor * taxPercent) / 100);
   const serviceChargeMinor = Math.round((taxableMinor * serviceChargePercent) / 100);
   const totalMinor = taxableMinor + taxMinor + serviceChargeMinor + deliveryChargeMinor;
 
-  return { subtotalMinor, discountMinor, taxMinor, taxableMinor, serviceChargeMinor, deliveryChargeMinor, totalMinor };
+  return { subtotalMinor, discountMinor, manualDiscountMinor, promoMinor, taxMinor, taxableMinor, serviceChargeMinor, deliveryChargeMinor, totalMinor };
 }

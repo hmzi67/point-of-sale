@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import { Download, Printer, ReceiptText, Search, X } from "lucide-react";
-import { listRecentSales } from "../../services/billingService";
-import { createRefund, getSaleForRefund, printRefundThermal } from "../../services/refundsService";
+import { createRefund, findSalesForRefund, getSaleForRefund, listRefundsForSale, printRefundThermal } from "../../services/refundsService";
 import { formatMinor, formatQty } from "../../utils/format";
-import type { AppConfig, Refund, RefundableLine, RefundableSale, SaleListItem } from "../../types";
+import type { AppConfig, Refund, RefundableLine, RefundableSale, SaleRef } from "../../types";
 import { ModalOverlay } from "../ui/ModalOverlay";
 import { runAction } from "../../utils/runAction";
 import { lineTotalMinor } from "../../utils/billingTotals";
@@ -29,7 +28,8 @@ export function RefundModal({ config, onClose, onRefunded }: RefundModalProps) {
   const [step, setStep] = useState<Step>("search");
 
   const [query, setQuery] = useState("");
-  const [recentSales, setRecentSales] = useState<SaleListItem[]>([]);
+  const [foundSales, setFoundSales] = useState<SaleRef[]>([]);
+  const [earlierRefunds, setEarlierRefunds] = useState<Refund[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
 
   const [sale, setSale] = useState<RefundableSale | null>(null);
@@ -41,21 +41,31 @@ export function RefundModal({ config, onClose, onRefunded }: RefundModalProps) {
   const [refund, setRefund] = useState<Refund | null>(null);
   const [printStatus, setPrintStatus] = useState<string | null>(null);
 
+  // Debounced server search: receipt no (C2-12), sale/order no, or a date. The list is
+  // always shown, never auto-picked — order numbers repeat per shift/day.
   useEffect(() => {
-    listRecentSales(30)
-      .then(setRecentSales)
-      .catch((e: Error) => setSearchError(e.message));
-  }, []);
-
-  const filteredSales = query.trim()
-    ? recentSales.filter((s) => String(s.id).includes(query.trim()))
-    : recentSales;
+    let stale = false;
+    const timer = setTimeout(() => {
+      findSalesForRefund(query.trim(), 30)
+        .then((rows) => {
+          if (stale) return;
+          setSearchError(null);
+          setFoundSales(rows);
+        })
+        .catch((e: Error) => !stale && setSearchError(e.message));
+    }, 250);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [query]);
 
   const selectSale = async (saleId: number) => {
     setSearchError(null);
     try {
       const refundable = await getSaleForRefund(saleId);
       setSale(refundable);
+      setEarlierRefunds(await listRefundsForSale(saleId).catch(() => []));
       setQtyByLine({});
       setStep("pick");
     } catch (e) {
@@ -68,13 +78,21 @@ export function RefundModal({ config, onClose, onRefunded }: RefundModalProps) {
     setQtyByLine((prev) => ({ ...prev, [line.saleItemId]: clamped }));
   };
 
+  // What the customer actually paid for `qty` of a line: its price less its
+  // share of the sale's discount (manual + offers), in whole minor units.
+  const refundAmountMinor = (line: RefundableLine, qty: number) => {
+    const full = lineTotalMinor(qty, line.priceAtSaleMinor);
+    if (!sale || sale.discountMinor <= 0 || sale.subtotalMinor <= 0) return full;
+    return Math.min(full, Math.floor((full * Math.max(0, sale.subtotalMinor - sale.discountMinor)) / sale.subtotalMinor));
+  };
+
   const linesToRefund = sale
     ? sale.items
         .map((line) => ({ line, qty: qtyByLine[line.saleItemId] ?? 0 }))
         .filter(({ qty }) => qty > 0)
     : [];
   const totalRefundMinor = linesToRefund.reduce(
-    (sum, { line, qty }) => sum + lineTotalMinor(qty, line.priceAtSaleMinor),
+    (sum, { line, qty }) => sum + refundAmountMinor(line, qty),
     0,
   );
 
@@ -86,7 +104,7 @@ export function RefundModal({ config, onClose, onRefunded }: RefundModalProps) {
         linesToRefund.map(({ line, qty }) => ({
           saleItemId: line.saleItemId,
           qty,
-          amountMinor: lineTotalMinor(qty, line.priceAtSaleMinor),
+          amountMinor: refundAmountMinor(line, qty),
         })),
         reason.trim() || null,
       );
@@ -96,24 +114,24 @@ export function RefundModal({ config, onClose, onRefunded }: RefundModalProps) {
     });
   };
 
-  const downloadPdf = async () => {
-    if (!refund) return;
+  const downloadPdf = async (target: Refund | null = refund) => {
+    if (!target) return;
     try {
       const { downloadRefundPdf } = await import("../../utils/refundPdf");
-      await downloadRefundPdf(refund, config);
+      await downloadRefundPdf(target, config);
     } catch (e) {
       setPrintStatus(`Could not prepare the PDF: ${(e as Error).message}`);
     }
   };
 
-  const printThermal = async () => {
-    if (!refund) return;
+  const printThermal = async (target: Refund | null = refund) => {
+    if (!target) return;
     setPrintStatus(null);
     try {
-      await printRefundThermal(refund.id);
+      await printRefundThermal(target.id);
       setPrintStatus("Sent to thermal printer.");
     } catch (e) {
-      setPrintStatus((e as Error).message);
+      setPrintStatus(`${(e as Error).message} — you can download the PDF instead.`);
     }
   };
 
@@ -124,7 +142,7 @@ export function RefundModal({ config, onClose, onRefunded }: RefundModalProps) {
           <h3 className="flex items-center gap-2 text-sm font-semibold text-fg">
             <ReceiptText className="h-4 w-4 text-accent-text" />
             {step === "search" && "Find a Sale to Refund"}
-            {step === "pick" && `Refund Sale #${sale?.saleId}`}
+            {step === "pick" && `Refund Receipt ${sale?.receiptNo}`}
             {step === "done" && "Refund Complete"}
           </h3>
           <button type="button" onClick={onClose} className="rounded-full p-1 text-fg-muted hover:bg-surface-3 hover:text-fg-2">
@@ -140,22 +158,25 @@ export function RefundModal({ config, onClose, onRefunded }: RefundModalProps) {
                 <input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search by sale #…"
+                  placeholder="Receipt no (C2-12), order no or date (YYYY-MM-DD)…"
                   autoFocus
                   className="w-full rounded-2xl border border-line bg-surface-2 py-2.5 pl-9 pr-3.5 text-sm focus:border-accent focus:outline-none"
                 />
               </div>
               {searchError && <p className="text-sm text-danger-text">{searchError}</p>}
               <ul className="divide-y divide-line">
-                {filteredSales.map((s) => (
-                  <li key={s.id}>
+                {foundSales.map((s) => (
+                  <li key={s.saleId}>
                     <button
                       type="button"
-                      onClick={() => void selectSale(s.id)}
+                      onClick={() => void selectSale(s.saleId)}
                       className="flex w-full items-center justify-between gap-3 rounded-xl px-2 py-2.5 text-left text-sm hover:bg-surface-2"
                     >
                       <span>
-                        <span className="block font-medium text-fg">Sale #{s.id}</span>
+                        <span className="block font-medium text-fg">
+                          Receipt {s.receiptNo}
+                          {s.orderNo != null && <span className="font-normal text-fg-muted"> · order {s.orderNo}</span>}
+                        </span>
                         <span className="block text-xs text-fg-muted">
                           {s.createdAt} · {s.cashierName ?? "—"} · {s.paymentMethod}
                         </span>
@@ -166,7 +187,7 @@ export function RefundModal({ config, onClose, onRefunded }: RefundModalProps) {
                     </button>
                   </li>
                 ))}
-                {filteredSales.length === 0 && !searchError && (
+                {foundSales.length === 0 && !searchError && (
                   <p className="py-6 text-center text-sm text-fg-muted">No matching sales</p>
                 )}
               </ul>
@@ -175,6 +196,32 @@ export function RefundModal({ config, onClose, onRefunded }: RefundModalProps) {
 
           {step === "pick" && sale && (
             <>
+              <p className="text-xs text-fg-muted">
+                {sale.createdAt}
+                {sale.orderNo != null && ` · order ${sale.orderNo}`} · {sale.cashierName ?? "—"} · {sale.paymentMethod} ·{" "}
+                {formatMinor(sale.totalMinor, config.currency)}
+              </p>
+              {earlierRefunds.length > 0 && (
+                <div className="space-y-1.5 rounded-2xl border border-line p-3">
+                  <p className="text-xs font-semibold text-fg-2">Earlier refunds on this sale</p>
+                  {earlierRefunds.map((r) => (
+                    <div key={r.id} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-fg-2">
+                        {r.receiptNo} · {r.createdAt} · {formatMinor(r.totalRefundAmountMinor, config.currency)}
+                      </span>
+                      <span className="flex shrink-0 gap-1">
+                        <button type="button" onClick={() => void printThermal(r)} title="Print" className="rounded-lg p-1.5 text-fg-muted hover:bg-surface-3 hover:text-fg-2">
+                          <Printer className="h-4 w-4" />
+                        </button>
+                        <button type="button" onClick={() => void downloadPdf(r)} title="Download PDF" className="rounded-lg p-1.5 text-fg-muted hover:bg-surface-3 hover:text-fg-2">
+                          <Download className="h-4 w-4" />
+                        </button>
+                      </span>
+                    </div>
+                  ))}
+                  {printStatus && <p className="text-xs text-fg-muted">{printStatus}</p>}
+                </div>
+              )}
               <ul className="space-y-2.5">
                 {sale.items.map((line) => (
                   <li key={line.saleItemId} className="rounded-2xl bg-surface-2 p-3">
@@ -226,7 +273,7 @@ export function RefundModal({ config, onClose, onRefunded }: RefundModalProps) {
 
           {step === "done" && refund && (
             <div className="space-y-2 rounded-2xl bg-success-soft p-4 text-center">
-              <p className="text-sm font-semibold text-success-text">Refund #{refund.id} recorded</p>
+              <p className="text-sm font-semibold text-success-text">Refund {refund.receiptNo} recorded</p>
               <p className="text-2xl font-bold text-success-text">
                 {formatMinor(refund.totalRefundAmountMinor, config.currency)}
               </p>
@@ -262,7 +309,7 @@ export function RefundModal({ config, onClose, onRefunded }: RefundModalProps) {
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => void downloadPdf()}
+                  onClick={() => void downloadPdf(refund)}
                   className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl border border-line py-2.5 text-sm font-semibold text-fg-2 hover:bg-surface-2"
                 >
                   <Download className="h-4 w-4" />
@@ -270,7 +317,7 @@ export function RefundModal({ config, onClose, onRefunded }: RefundModalProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void printThermal()}
+                  onClick={() => void printThermal(refund)}
                   className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl border border-line py-2.5 text-sm font-semibold text-fg-2 hover:bg-surface-2"
                 >
                   <Printer className="h-4 w-4" />

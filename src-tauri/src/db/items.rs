@@ -244,6 +244,16 @@ pub struct Item {
     pub online_only: bool,
     /// Offline, sold only from this counter's share (`workspace::quota`).
     pub offline_quota: bool,
+    /// Deals only: weekday bitmask (Mon=1 .. Sun=64); `None`/0 = every day.
+    pub deal_days: Option<i64>,
+    /// Deals only: daily window "HH:MM"; both `None` = all day.
+    pub deal_time_from: Option<String>,
+    pub deal_time_to: Option<String>,
+    /// "Buy `promo_buy_qty` get `promo_free_qty` free" (of `promo_free_item_id`,
+    /// or of this item when `None`) — see `db::promotions`.
+    pub promo_buy_qty: Option<f64>,
+    pub promo_free_qty: Option<f64>,
+    pub promo_free_item_id: Option<i64>,
 }
 
 /// One unit's selling price after the item's own discount, rounded to whole
@@ -294,6 +304,12 @@ pub struct ItemInput {
     pub online_only: bool,
     #[serde(default)]
     pub offline_quota: bool,
+    #[serde(default)]
+    pub promo_buy_qty: Option<f64>,
+    #[serde(default)]
+    pub promo_free_qty: Option<f64>,
+    #[serde(default)]
+    pub promo_free_item_id: Option<i64>,
 }
 
 /// Search/filter options for the list view.
@@ -332,7 +348,8 @@ const SELECT_ITEM: &str = "SELECT i.id, i.name, i.barcode, i.short_code, i.descr
        i.stock_qty, i.category_id, c.name AS category_name,
        i.low_stock_threshold, i.is_active, i.image_path, i.sold_by_amount, i.unit,
        i.counter_id, k.name AS counter_name, i.topping_category_id, COALESCE(c.is_topping, 0) AS is_topping,
-       i.sub_category_id, i.manufacturer_id, i.location_id, i.is_service, i.discount_percent, i.is_deal, i.online_only, i.offline_quota
+       i.sub_category_id, i.manufacturer_id, i.location_id, i.is_service, i.discount_percent, i.is_deal, i.online_only, i.offline_quota,
+       i.deal_days, i.deal_time_from, i.deal_time_to, i.promo_buy_qty, i.promo_free_qty, i.promo_free_item_id
   FROM items i
   LEFT JOIN categories c ON c.id = i.category_id
   LEFT JOIN counters   k ON k.id = i.counter_id";
@@ -373,6 +390,12 @@ fn from_row(row: &Row<'_>) -> Result<Item, rusqlite::Error> {
         is_deal: row.get::<_, i64>("is_deal")? != 0,
         online_only: row.get::<_, i64>("online_only")? != 0,
         offline_quota: row.get::<_, i64>("offline_quota")? != 0,
+        deal_days: row.get("deal_days")?,
+        deal_time_from: row.get("deal_time_from")?,
+        deal_time_to: row.get("deal_time_to")?,
+        promo_buy_qty: row.get("promo_buy_qty")?,
+        promo_free_qty: row.get("promo_free_qty")?,
+        promo_free_item_id: row.get("promo_free_item_id")?,
     })
 }
 
@@ -564,6 +587,33 @@ fn validate(conn: &Connection, input: &ItemInput) -> Result<(), ItemError> {
         }
     }
 
+    let positive = |q: Option<f64>| q.filter(|v| v.is_finite() && *v > 0.0);
+    match (input.promo_buy_qty, input.promo_free_qty) {
+        (None, None) => {}
+        (b, f) if positive(b).is_some() && positive(f).is_some() => {}
+        _ => return Err(ItemError::Validation("An offer needs both a buy and a free quantity above 0".into())),
+    }
+    if let Some(free_id) = input.promo_free_item_id.filter(|_| input.promo_buy_qty.is_some()) {
+        let ok: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM items WHERE id = ?1 AND sold_by_amount = 0)",
+            params![free_id],
+            |row| row.get(0),
+        )?;
+        if !ok {
+            return Err(ItemError::Validation("The free item must be an existing item that is not sold by amount".into()));
+        }
+        // Offers stay one level deep, so `items` rows referencing each other can never
+        // form a cycle a counter would have to park forever while syncing.
+        let chains: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM items WHERE id = ?1 AND promo_free_item_id IS NOT NULL AND promo_free_item_id <> id)",
+            params![free_id],
+            |row| row.get(0),
+        )?;
+        if chains {
+            return Err(ItemError::Validation("The free item has its own offer on another item; pick a different free item".into()));
+        }
+    }
+
     if let Some(counter_id) = input.counter_id {
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM counters WHERE id = ?1)",
@@ -611,8 +661,9 @@ pub fn add_item(conn: &Connection, input: ItemInput) -> Result<Item, ItemError> 
     conn.execute(
         "INSERT INTO items
              (name, barcode, short_code, description, price_minor, cost_minor, stock_qty, category_id,
-              low_stock_threshold, image_path, sold_by_amount, unit, counter_id, topping_category_id, discount_percent, online_only, offline_quota)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+              low_stock_threshold, image_path, sold_by_amount, unit, counter_id, topping_category_id, discount_percent, online_only, offline_quota,
+              promo_buy_qty, promo_free_qty, promo_free_item_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         params![
             name,
             barcode,
@@ -631,6 +682,9 @@ pub fn add_item(conn: &Connection, input: ItemInput) -> Result<Item, ItemError> 
             input.discount_percent,
             input.online_only as i64,
             input.offline_quota as i64,
+            input.promo_buy_qty,
+            input.promo_free_qty,
+            input.promo_free_item_id,
         ],
     )
     .map_err(|err| map_unique_conflict(err, &barcode.map(str::to_string), &short_code.map(str::to_string)))?;
@@ -640,6 +694,16 @@ pub fn add_item(conn: &Connection, input: ItemInput) -> Result<Item, ItemError> 
 
 pub fn update_item(conn: &Connection, id: i64, input: ItemInput) -> Result<Item, ItemError> {
     validate(conn, &input)?;
+    if input.promo_buy_qty.is_some() && input.promo_free_item_id.is_some_and(|f| f != id) {
+        let is_free_item: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM items WHERE promo_free_item_id = ?1 AND id <> ?1 AND promo_buy_qty IS NOT NULL)",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if is_free_item {
+            return Err(ItemError::Validation("This item is another item's free item, so its offer can only be on itself".into()));
+        }
+    }
     let name = input.name.trim();
     let barcode = input.barcode.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let short_code = input.short_code.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -654,7 +718,8 @@ pub fn update_item(conn: &Connection, id: i64, input: ItemInput) -> Result<Item,
                     stock_qty = CASE WHEN ?15 IS NULL THEN ?7 ELSE round(stock_qty + (?7 - ?15), 4) END,
                     category_id = ?8, low_stock_threshold = ?9,
                     image_path = ?10, sold_by_amount = ?11, unit = ?12, counter_id = ?13,
-                    topping_category_id = ?16, discount_percent = ?17, online_only = ?18, offline_quota = ?19, updated_at = datetime('now', 'localtime')
+                    topping_category_id = ?16, discount_percent = ?17, online_only = ?18, offline_quota = ?19,
+                    promo_buy_qty = ?20, promo_free_qty = ?21, promo_free_item_id = ?22, updated_at = datetime('now', 'localtime')
               WHERE id = ?14",
             params![
                 name,
@@ -676,6 +741,9 @@ pub fn update_item(conn: &Connection, id: i64, input: ItemInput) -> Result<Item,
                 input.discount_percent,
                 input.online_only as i64,
                 input.offline_quota as i64,
+                input.promo_buy_qty,
+                input.promo_free_qty,
+                input.promo_free_item_id,
             ],
         )
         .map_err(|err| map_unique_conflict(err, &barcode.map(str::to_string), &short_code.map(str::to_string)))?;
@@ -717,6 +785,13 @@ pub fn delete_item(conn: &Connection, id: i64) -> Result<DeleteOutcome, ItemErro
         return Ok(DeleteOutcome::Archived);
     }
 
+    // ON DELETE SET NULL would turn "get a free cola" into "get a free burger"
+    // (NULL = same item), so offers on this item end here, synced like any edit.
+    conn.execute(
+        "UPDATE items SET promo_buy_qty = NULL, promo_free_qty = NULL, promo_free_item_id = NULL
+          WHERE promo_free_item_id = ?1 AND id <> ?1",
+        params![id],
+    )?;
     let changed = conn.execute("DELETE FROM items WHERE id = ?1", params![id])?;
     if changed == 0 {
         return Err(ItemError::NotFound);
@@ -746,6 +821,29 @@ mod tests {
         update.description = Some("   ".into());
         let updated = update_item(&conn, created.id, update).unwrap();
         assert_eq!(updated.description, None, "a blank description must be stored as NULL");
+    }
+
+    #[test]
+    fn offers_stay_one_level_deep() {
+        let conn = test_conn();
+        let offer = |name: &str, free: Option<i64>| ItemInput {
+            promo_buy_qty: Some(2.0),
+            promo_free_qty: Some(1.0),
+            promo_free_item_id: free,
+            ..basic_input(name)
+        };
+        let cola = add_item(&conn, basic_input("Offer Cola")).unwrap();
+        let burger = add_item(&conn, offer("Offer Burger", Some(cola.id))).unwrap();
+        // Cola is Burger's free item: it can't point anywhere else, only at itself.
+        assert!(update_item(&conn, cola.id, offer("Offer Cola", Some(burger.id))).is_err());
+        assert!(update_item(&conn, cola.id, offer("Offer Cola", None)).is_ok());
+        // Burger gives another item, so nobody may give Burger.
+        assert!(add_item(&conn, offer("Offer Fries", Some(burger.id))).is_err());
+
+        // Deleting the free item ends the offer instead of making it a same-item one.
+        assert!(matches!(delete_item(&conn, cola.id), Ok(DeleteOutcome::Deleted)));
+        let burger = get_item(&conn, burger.id).unwrap();
+        assert_eq!((burger.promo_buy_qty, burger.promo_free_qty, burger.promo_free_item_id), (None, None, None));
     }
 
     #[test]

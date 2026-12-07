@@ -101,6 +101,8 @@ pub struct OrderLine {
     pub qty: f64,
     pub price_at_order_minor: i64,
     pub notes: Option<String>,
+    /// "1× Burger, 2× Fries" for a deal line, read live from `deal_items`; not stored.
+    pub deal_contents: Option<String>,
     /// "active" | "voided"
     pub status: String,
     pub sent_at: Option<String>,
@@ -127,6 +129,9 @@ pub struct Order {
     /// What the unpaid active lines still cost (price × qty, rounded), less
     /// the held discount, plus delivery.
     pub due_minor: i64,
+    /// "Buy X get Y free" discount over the unpaid active lines; derived,
+    /// never stored (`orders.discount_minor` is the manual discount only).
+    pub promo_minor: i64,
     pub discount_minor: i64,
     pub discount_percent: Option<f64>,
     pub tax_exempt: bool,
@@ -584,6 +589,7 @@ pub fn get_order(conn: &Connection, order_id: i64) -> Result<Order, OrderError> 
                     estimated_prep_minutes: row.get::<_, Option<i64>>(10)?.unwrap_or(15),
                     payment_status: String::new(),
                     due_minor: 0,
+                    promo_minor: 0,
                     discount_minor: row.get(27)?,
                     discount_percent: row.get(28)?,
                     tax_exempt: row.get(29)?,
@@ -618,9 +624,11 @@ pub fn get_order(conn: &Connection, order_id: i64) -> Result<Order, OrderError> 
     )?;
     order.lines = stmt
         .query_map(params![order_id], |row| {
+            let item_id: i64 = row.get(1)?;
             Ok(OrderLine {
                 id: row.get(0)?,
-                item_id: row.get(1)?,
+                deal_contents: super::deals::contents(conn, item_id),
+                item_id,
                 item_name: row.get(2)?,
                 qty: row.get(3)?,
                 price_at_order_minor: row.get(4)?,
@@ -645,8 +653,14 @@ pub fn get_order(conn: &Connection, order_id: i64) -> Result<Order, OrderError> 
         .filter(|l| l.sale_id.is_none())
         .map(|l| sales::line_total_minor(l.price_at_order_minor, l.qty))
         .sum();
+    let unpaid: Vec<(i64, f64, i64)> = active
+        .iter()
+        .filter(|l| l.sale_id.is_none())
+        .map(|l| (l.item_id, l.qty, l.price_at_order_minor))
+        .collect();
+    order.promo_minor = super::promotions::promo_for_stored_lines(conn, &unpaid);
     order.due_minor = if items_due > 0 {
-        (items_due - order.discount_minor).max(0) + order.delivery_charge_minor
+        (items_due - order.discount_minor - order.promo_minor).max(0) + order.delivery_charge_minor
     } else {
         0
     };
@@ -1701,6 +1715,17 @@ mod tests {
             other => panic!("expected Stale, got {other:?}"),
         }
         assert_eq!(get_order(&conn, order.id).unwrap().lines.len(), 1);
+    }
+
+    #[test]
+    fn a_held_order_takes_a_buy_2_get_1_offer_off_what_is_due() {
+        let mut conn = test_conn();
+        let cola_price = price(&conn, "Cola 500ml");
+        conn.execute("UPDATE items SET promo_buy_qty = 2, promo_free_qty = 1 WHERE name = 'Cola 500ml'", []).unwrap();
+        let order = cola_order(&mut conn, "offer", 3.0);
+        assert_eq!(order.promo_minor, cola_price);
+        assert_eq!(order.due_minor, cola_price * 2, "the third cola is free");
+        assert_eq!(order.discount_minor, 0, "the held discount stays manual-only");
     }
 
     // ---- lines and prices ---------------------------------------------------

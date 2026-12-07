@@ -135,6 +135,11 @@ mod tests {
                 if parent == "modules" {
                     continue; // resolved by module key, not shared
                 }
+                if parent == spec.name {
+                    // `items.promo_free_item_id`: resolved by apply_page's retry passes;
+                    // items::validate keeps offers one level deep so no cycle forms.
+                    continue;
+                }
                 let parent_rank = rank(&parent);
                 assert!(parent_rank < index, "{} references {parent}, which is not earlier in TABLES", spec.name);
             }

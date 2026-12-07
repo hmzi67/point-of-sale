@@ -253,10 +253,12 @@ function drawReceiptContent(
         write(extra, left, "left", SIZE_BODY, false);
         y += lineMm(SIZE_BODY);
       }
+      if (line.dealContents) wrapped(line.dealContents, "left", SIZE_SMALL, false);
       if (line.notes?.trim()) wrapped(`(${line.notes.trim()})`, "left", SIZE_SMALL, false);
     } else {
       if (i > 0) rule("dotted");
       wrapped(line.itemName, "left", SIZE_BODY, true);
+      if (line.dealContents) wrapped(line.dealContents, "left", SIZE_SMALL, false);
       if (line.notes?.trim()) wrapped(`(${line.notes.trim()})`, "left", SIZE_SMALL, false);
       columns(numbers, false);
     }

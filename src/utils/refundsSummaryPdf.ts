@@ -15,15 +15,15 @@ import {
 } from "./printLayout";
 import type { AppConfig, RefundsSummary } from "../types";
 
-/** Builds the "Refunds Report" PDF: one section per refund (Vno, timestamp,
- * processed by, an Item/Qty/Amount table, the reason if one was given, and
+/** Builds the "Refunds Report" PDF: one section per refund (refund/receipt numbers,
+ * original sale, timestamp, processed by, an Item/Qty/Amount table, the reason if one was given, and
  * that refund's own subtotal), then a grand total at the end — the
  * PDF-fallback twin of `printer::escpos::build_refunds_summary_bytes`, same
  * per-section-then-grand-total shape `categorySalesPdf.ts` uses. */
 export function buildRefundsSummaryPdf(report: RefundsSummary, config: AppConfig): jsPDF {
   const itemRowCount = report.refunds.reduce((sum, r) => sum + r.items.length, 0);
   const estimatedHeightMm =
-    estimateReceiptHeightMm(report.refunds.length * 18 + itemRowCount * 6 + 20, config.receiptFooter);
+    estimateReceiptHeightMm(report.refunds.length * 26 + itemRowCount * 6 + 20, config.receiptFooter);
   const doc = newReceiptDoc(estimatedHeightMm);
 
   let y = drawHeader(doc, config.businessName, ["Refunds Report", `${report.startDate} to ${report.endDate}`]);
@@ -37,7 +37,7 @@ export function buildRefundsSummaryPdf(report: RefundsSummary, config: AppConfig
   }
 
   for (const refund of report.refunds) {
-    y = drawSectionHeader(doc, y, `Refund #${refund.id}  Vno: ${refund.originalSaleId}`);
+    y = drawSectionHeader(doc, y, `Refund ${refund.receiptNo}  Receipt: ${refund.sale.receiptNo}`);
 
     doc.setFontSize(8);
     doc.setTextColor(100);
@@ -45,6 +45,19 @@ export function buildRefundsSummaryPdf(report: RefundsSummary, config: AppConfig
       .filter(Boolean)
       .join("   ·   ");
     doc.text(infoLine, MARGIN_MM, y);
+    y += 3.6;
+    const sale = refund.sale;
+    const saleLine = [
+      "Sale",
+      sale.orderNo != null ? `order ${sale.orderNo}` : null,
+      sale.createdAt,
+      sale.cashierName,
+      sale.paymentMethod,
+      formatMinor(sale.totalMinor, config.currency),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    doc.text(saleLine, MARGIN_MM, y, { maxWidth: PAGE_WIDTH_MM - MARGIN_MM * 2 });
     doc.setTextColor(0);
     y += 4;
 

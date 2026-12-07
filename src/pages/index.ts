@@ -9,6 +9,7 @@ export { LedgerPage } from "./LedgerPage";
 export { LoginPage } from "./LoginPage";
 export { NotFoundPage } from "./NotFoundPage";
 export { OnboardingPage } from "./OnboardingPage";
+export { WelcomePage } from "./WelcomePage";
 export { PurchasingPage } from "./PurchasingPage";
 export { ReportsPage } from "./ReportsPage";
 export { SalaryPage } from "./SalaryPage";

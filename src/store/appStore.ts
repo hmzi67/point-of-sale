@@ -59,7 +59,10 @@ export const useAppStore = create<AppState>((set) => ({
   error: null,
 
   load: async () => {
-    set({ isLoadingConfig: true, error: null });
+    // Only the first load is "loading": `RequireOnboarding` blanks the whole app
+    // while it is, so a background reload (every sync that brings changes) would
+    // remount every screen — Billing's shift prompt re-asked after each sale.
+    set((state) => ({ isLoadingConfig: state.config === placeholderConfig, error: null }));
     try {
       const config = await getAppConfig();
       set({ config, isLoadingConfig: false });

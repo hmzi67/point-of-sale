@@ -4,6 +4,7 @@ import { AreaPinGate } from "./components/auth/AreaPinGate";
 import { ModuleRoute } from "./components/auth/ModuleRoute";
 import { RequireAuth } from "./components/auth/RequireAuth";
 import { RequireOnboarding } from "./components/auth/RequireOnboarding";
+import { FreshInstallRedirect } from "./components/auth/FreshInstallRedirect";
 import { VendorGate } from "./components/auth/VendorGate";
 import { AppLayout } from "./components/layout/AppLayout";
 import { useAppStore, useAuthStore, useLicenseStore, useModuleStore, useUiPrefsStore, useWorkspaceStore } from "./store";
@@ -26,6 +27,7 @@ import {
   ShiftsPage,
   TablesPage,
   UserManagementPage,
+  WelcomePage,
 } from "./pages";
 
 /**
@@ -68,7 +70,15 @@ export function App() {
   return (
     <HashRouter>
       <Routes>
-        <Route path="/login" element={<LoginPage />} />
+        <Route path="/welcome" element={<WelcomePage />} />
+        <Route
+          path="/login"
+          element={
+            <FreshInstallRedirect>
+              <LoginPage />
+            </FreshInstallRedirect>
+          }
+        />
 
         <Route element={<RequireAuth />}>
           {/* Reachable as soon as someone's logged in, regardless of

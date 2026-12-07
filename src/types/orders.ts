@@ -56,6 +56,8 @@ export interface Order {
   estimatedPrepMinutes: number;
   paymentStatus: OrderPaymentStatus;
   dueMinor: number;
+  /** "Buy X get Y free" offers over the unpaid lines; already out of `dueMinor`. */
+  promoMinor: number;
   /** The cart's discount while held; `discountPercent` if it was typed as a percent. */
   discountMinor: number;
   discountPercent: number | null;

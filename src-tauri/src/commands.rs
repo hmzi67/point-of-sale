@@ -54,6 +54,21 @@ use crate::session::{require_role, require_signed_in, Session};
 /// Cashier is the only other role, and it never appears in this list.
 const ADMIN_ROLES: &[Role] = &[Role::Owner, Role::Admin];
 
+/// Setup-time actions — activating the licence and joining the business —
+/// are open on a fresh install (`onboarding_completed` false): nobody can
+/// have been given a PIN yet, and the licence server, not a local PIN,
+/// decides who may join. Once the install is set up they are Owner/Admin
+/// only again. Kept in Rust: IPC is reachable from devtools.
+fn require_admin_or_fresh_install(session: &Session, db: &Db) -> Result<(), String> {
+    if require_role(session, ADMIN_ROLES).is_ok() {
+        return Ok(());
+    }
+    if query(db, config::get)?.onboarding_completed {
+        return require_role(session, ADMIN_ROLES).map(|_| ());
+    }
+    Ok(())
+}
+
 /// Fails a command unless this install's licence currently allows the till
 /// to run — the Rust half of the licence lockout. The frontend's lock
 /// screen is only presentation (see `vendor_gate.rs` for why that can't be
@@ -673,7 +688,7 @@ pub async fn license_activate(
     session: State<'_, Session>,
     license_key: String,
 ) -> Result<LicenseState, String> {
-    require_role(&session, ADMIN_ROLES)?;
+    require_admin_or_fresh_install(&session, &db)?;
     license.activate(&app, &db, &license_key).await.map_err(|e| e.to_string())
 }
 
@@ -713,10 +728,11 @@ pub fn workspace_get_info(db: State<'_, Db>, session: State<'_, Session>) -> Res
 #[tauri::command]
 pub async fn workspace_connect(
     app: AppHandle,
+    db: State<'_, Db>,
     session: State<'_, Session>,
     counter_name: Option<String>,
 ) -> Result<workspace::runtime::ConnectOutcome, String> {
-    require_role(&session, ADMIN_ROLES)?;
+    require_admin_or_fresh_install(&session, &db)?;
     workspace::runtime::connect(&app, counter_name).await
 }
 
@@ -730,8 +746,8 @@ pub async fn workspace_upload(app: AppHandle, session: State<'_, Session>) -> Re
 /// Replaces this counter's data with the business data (backed up first;
 /// returns the backup's path). Signs everyone out.
 #[tauri::command]
-pub async fn workspace_download(app: AppHandle, session: State<'_, Session>) -> Result<String, String> {
-    require_role(&session, ADMIN_ROLES)?;
+pub async fn workspace_download(app: AppHandle, db: State<'_, Db>, session: State<'_, Session>) -> Result<String, String> {
+    require_admin_or_fresh_install(&session, &db)?;
     workspace::runtime::download(&app).await
 }
 
@@ -1044,12 +1060,12 @@ fn delete_photo_if_unused(app: &AppHandle, db: &Db, file_name: &str) -> Result<(
 }
 
 fn images_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let data_dir = crate::profile::data_dir(&app).map_err(|e| e.to_string())?;
+    let data_dir = crate::profile::data_dir(app).map_err(|e| e.to_string())?;
     Ok(images::images_dir(&data_dir))
 }
 
 fn logo_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let data_dir = crate::profile::data_dir(&app).map_err(|e| e.to_string())?;
+    let data_dir = crate::profile::data_dir(app).map_err(|e| e.to_string())?;
     Ok(images::logo_dir(&data_dir))
 }
 
@@ -1780,6 +1796,25 @@ pub fn refunds_create(
 pub fn refunds_get(db: State<'_, Db>, session: State<'_, Session>, refund_id: i64) -> Result<Refund, String> {
     require_module_admin(&db, &[module_key::BILLING], &session)?;
     query(&db, |conn| refunds::get_refund(conn, refund_id))
+}
+
+/// Every refund already made on one sale, newest first (to print one again).
+#[tauri::command]
+pub fn refunds_list_for_sale(db: State<'_, Db>, session: State<'_, Session>, sale_id: i64) -> Result<Vec<Refund>, String> {
+    require_module_admin(&db, &[module_key::BILLING], &session)?;
+    query(&db, |conn| refunds::list_for_sale(conn, sale_id))
+}
+
+/// Finds sales by receipt number (`C2-12`), sale/order number or `YYYY-MM-DD`.
+#[tauri::command]
+pub fn refunds_find_sales(
+    db: State<'_, Db>,
+    session: State<'_, Session>,
+    query: String,
+    limit: i64,
+) -> Result<Vec<refunds::SaleRef>, String> {
+    require_module_admin(&db, &[module_key::BILLING], &session)?;
+    crate::commands::query(&db, |conn| refunds::find_sales(conn, &query, limit))
 }
 
 /// Prints the "Refund Details" receipt on a USB thermal printer — same
@@ -4395,4 +4430,31 @@ pub fn reports_get_expiry(
     require_module_area(&db, &[module_key::REPORTS], &session, &area_access)?;
     require_capability(entitlements::capability::REPORTS_ADVANCED)?;
     query(&db, |conn| insights::expiry_report(conn, within_days))
+}
+
+#[cfg(test)]
+mod fresh_install_tests {
+    use super::*;
+
+    fn temp_db() -> (Db, std::path::PathBuf) {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("diwan-fresh-{}-{nanos}", std::process::id()));
+        (Db::open(dir.clone()).unwrap(), dir)
+    }
+
+    #[test]
+    fn setup_actions_are_open_on_a_fresh_install_and_admin_only_once_it_is_set_up() {
+        let (db, dir) = temp_db();
+        let session = Session::default();
+        assert!(!query(&db, config::get).unwrap().onboarding_completed, "a new database starts un-set-up");
+        assert!(require_admin_or_fresh_install(&session, &db).is_ok(), "nobody has logged in yet, and that is fine");
+
+        db.with_conn(|c| c.execute("UPDATE app_config SET onboarding_completed = 1", [])).unwrap();
+        assert!(require_admin_or_fresh_install(&session, &db).is_err(), "set up: signed-out callers are refused");
+        session.set(User { id: 2, name: "Cashier".into(), role: Role::Cashier });
+        assert!(require_admin_or_fresh_install(&session, &db).is_err(), "a cashier cannot join or activate");
+        session.set(User { id: 1, name: "Owner".into(), role: Role::Owner });
+        assert!(require_admin_or_fresh_install(&session, &db).is_ok());
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

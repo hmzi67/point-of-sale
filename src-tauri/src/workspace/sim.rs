@@ -460,6 +460,9 @@ fn sim_a_deal_made_on_the_main_counter_sells_on_another_and_moves_component_stoc
                     counter_id: None,
                     discount_percent: 10.0,
                     is_active: true,
+                    deal_days: None,
+                    deal_time_from: None,
+                    deal_time_to: None,
                     components: vec![
                         crate::db::deals::DealComponentInput { item_id: item_id_conn(tx, &cola), qty: 1.0 },
                         crate::db::deals::DealComponentInput { item_id: item_id_conn(tx, &noodles), qty: 2.0 },
@@ -658,4 +661,52 @@ fn sim_quota_survives_a_main_counter_takeover() {
     shop.old_main_returns(&new_main, 2);
     shop.assert_converged("quota through a takeover");
     assert_eq!(shop.total_stock(&cola), 7.0, "8 minus the one sold, nothing lost or doubled");
+}
+
+#[test]
+#[ignore = "simulator"]
+fn sim_a_fresh_install_that_joins_is_already_set_up_with_the_business_staff_and_no_wizard() {
+    let mut shop = Shop::open(1);
+    // The Main Counter's business has its own staff.
+    shop.main
+        .with_conn(|c| crate::db::users::create(c, "Sana", "4321", crate::db::users::Role::Cashier).map(|_| ()).map_err(|_| rusqlite::Error::InvalidQuery))
+        .unwrap();
+    shop.sync_all();
+    // A brand-new install: not set up, only its own seeded Owner.
+    let dir = temp_dir("fresh");
+    let db = Arc::new(Db::open(dir.clone()).unwrap());
+    assert!(!db.with_conn(|c| c.query_row("SELECT onboarding_completed FROM app_config", [], |r| r.get::<_, bool>(0))).unwrap());
+    add_licence(&db);
+    let from = db.with_conn(local::install_id).unwrap();
+    let link = HubLink { addr: shop.addr.clone(), key: LanKey::from_license_key(LICENCE), from };
+    tauri::async_runtime::block_on(async {
+        db.with_conn(engine::clear_staging).unwrap();
+        let mut since = 0;
+        let last = loop {
+            let page = Target::Hub(&link).pull(since, 1000, 0, None).await.unwrap();
+            db.with_transaction(|tx| engine::stage_page(tx, &page)).unwrap();
+            since = page.cursor;
+            if !page.more {
+                break page;
+            }
+        };
+        db.try_transaction(|tx| engine::replace_with_staged(tx, &last)).unwrap().unwrap();
+    });
+    let (setup_done, sana, owners): (bool, i64, i64) = db
+        .with_conn(|c| {
+            Ok((
+                c.query_row("SELECT onboarding_completed FROM app_config", [], |r| r.get(0))?,
+                c.query_row("SELECT COUNT(*) FROM users WHERE name = 'Sana'", [], |r| r.get(0))?,
+                c.query_row("SELECT COUNT(*) FROM users WHERE role = 'owner'", [], |r| r.get(0))?,
+            ))
+        })
+        .unwrap();
+    assert!(setup_done, "joining a business that has data skips the setup wizard");
+    assert_eq!(sana, 1, "the business's staff can log in here");
+    assert_eq!(owners, 1, "its own seeded Owner was replaced, not added to");
+    assert_eq!(
+        db.with_conn(|c| c.query_row("SELECT COUNT(*) FROM items", [], |r| r.get::<_, i64>(0))).unwrap(),
+        shop.main.with_conn(|c| c.query_row("SELECT COUNT(*) FROM items", [], |r| r.get::<_, i64>(0))).unwrap()
+    );
+    std::fs::remove_dir_all(dir).ok();
 }

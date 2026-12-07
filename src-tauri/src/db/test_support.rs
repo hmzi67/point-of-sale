@@ -60,6 +60,9 @@ pub fn item_input(name: &str, stock_qty: f64) -> ItemInput {
         discount_percent: 0.0,
         online_only: false,
         offline_quota: false,
+        promo_buy_qty: None,
+        promo_free_qty: None,
+        promo_free_item_id: None,
     }
 }
 

@@ -188,6 +188,9 @@ pub fn import_csv(conn: &Connection, csv_content: &str) -> Result<ImportSummary,
                     discount_percent: 0.0,
                     online_only: false,
                     offline_quota: false,
+                    promo_buy_qty: None,
+                    promo_free_qty: None,
+                    promo_free_item_id: None,
                 },
             )
             .map_err(|e| e.to_string())?;

@@ -17,6 +17,20 @@ describe("appStore", () => {
     expect(store().config.onboardingCompleted).toBe(true);
   });
 
+  it("flags only the first load as loading, so a background reload never blanks the app", async () => {
+    mocked.getAppConfig.mockResolvedValue({ businessName: "Chai Spot" } as AppConfig);
+    const first = store().load();
+    expect(store().isLoadingConfig).toBe(true);
+    await first;
+    expect(store().isLoadingConfig).toBe(false);
+
+    mocked.getAppConfig.mockResolvedValue({ businessName: "Chai Spot 2" } as AppConfig);
+    const reload = store().load();
+    expect(store().isLoadingConfig).toBe(false);
+    await reload;
+    expect(store().config.businessName).toBe("Chai Spot 2");
+  });
+
   it("saves a patch and adopts the config Rust returns", async () => {
     mocked.updateAppConfig.mockResolvedValue({ businessName: "Chai Spot" } as AppConfig);
     await store().save({ businessName: "Chai Spot" });

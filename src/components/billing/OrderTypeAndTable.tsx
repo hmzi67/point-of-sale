@@ -103,7 +103,7 @@ export function OrderTypeAndTable({
     if (tableId === null || cartOrder.length === 0) return;
     await runAction(setIsBusy, setError, async () => {
       const lines = cartOrder.map((id) => ({ itemId: id, qty: cart[id].qty }));
-      const { discountMinor } = computeCartTotals(
+      const { manualDiscountMinor: discountMinor } = computeCartTotals(
         cartOrder.map((id) => cart[id]),
         discountMode,
         discountValue,
@@ -139,7 +139,7 @@ export function OrderTypeAndTable({
     await runAction(setIsBusy, setError, async () => {
       if (cartOrder.length > 0) {
         const lines = cartOrder.map((id) => ({ itemId: id, qty: cart[id].qty }));
-        const { discountMinor } = computeCartTotals(
+        const { manualDiscountMinor: discountMinor } = computeCartTotals(
           cartOrder.map((id) => cart[id]),
           discountMode,
           discountValue,

@@ -45,6 +45,10 @@ interface FormState {
    * intentionally token-less (e.g. roti). */
   counterId: number | null;
   toppingCategoryId: number | null;
+  /** "Buy N get M free" offer; both "" = none. `promoFreeItemId` null = this item. */
+  promoBuy: string;
+  promoFree: string;
+  promoFreeItemId: number | null;
   /** Per-product discount percent; "" or "0" = none. */
   discountPercent: string;
   /** When stock can't be checked: sell (flag an oversell), sell only this counter's share, or don't sell. */
@@ -67,6 +71,9 @@ function toFormState(item?: Item): FormState {
     unit: item?.unit ?? "",
     counterId: item?.counterId ?? null,
     toppingCategoryId: item?.toppingCategoryId ?? null,
+    promoBuy: item?.promoBuyQty != null ? String(item.promoBuyQty) : "",
+    promoFree: item?.promoFreeQty != null ? String(item.promoFreeQty) : "",
+    promoFreeItemId: item?.promoFreeItemId ?? null,
     discountPercent: item && item.discountPercent > 0 ? String(item.discountPercent) : "",
     whenUnchecked: item?.onlineOnly ? "refuse" : item?.offlineQuota ? "share" : "sell",
   };
@@ -78,6 +85,7 @@ export function ItemFormModal({ item, onClose }: ItemFormModalProps) {
   const categories = useInventoryStore((state) => state.categories);
   const toppingGroups = categories.filter((category) => category.isTopping);
   const counters = useInventoryStore((state) => state.counters);
+  const allItems = useInventoryStore((state) => state.items);
   const addItem = useInventoryStore((state) => state.addItem);
   const updateItem = useInventoryStore((state) => state.updateItem);
   const addCategory = useInventoryStore((state) => state.addCategory);
@@ -218,6 +226,16 @@ export function ItemFormModal({ item, onClose }: ItemFormModalProps) {
       return setError("Quick code must be 2-4 digits.");
     }
 
+    const promoBuy = form.promoBuy.trim() === "" ? null : Number(form.promoBuy);
+    const promoFree = form.promoFree.trim() === "" ? null : Number(form.promoFree);
+    if ((promoBuy === null) !== (promoFree === null)) return setError("Fill in both the buy and free quantities of the offer, or clear both.");
+    if (promoBuy !== null && promoFree !== null) {
+      if (![promoBuy, promoFree].every((q) => Number.isInteger(q) && q > 0)) {
+        return setError("Offer quantities must be whole numbers above 0.");
+      }
+    }
+    const hasPromo = promoBuy !== null && !form.soldByAmount;
+
     const input: ItemInput = {
       name: form.name.trim(),
       barcode: form.barcode.trim() || null,
@@ -233,6 +251,9 @@ export function ItemFormModal({ item, onClose }: ItemFormModalProps) {
       unit: form.unit.trim() || null,
       counterId: form.counterId,
       toppingCategoryId: form.toppingCategoryId,
+      promoBuyQty: hasPromo ? promoBuy : null,
+      promoFreeQty: hasPromo ? promoFree : null,
+      promoFreeItemId: hasPromo && form.promoFreeItemId !== item?.id ? form.promoFreeItemId : null,
       discountPercent,
       onlineOnly: form.whenUnchecked === "refuse",
       offlineQuota: form.whenUnchecked === "share",
@@ -618,6 +639,66 @@ export function ItemFormModal({ item, onClose }: ItemFormModalProps) {
                 </label>
               </div>
             ),
+          )}
+
+          {!form.soldByAmount && (
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="block text-xs font-medium text-fg-muted">
+                  Offer <span className="text-fg-muted">(optional)</span>
+                </span>
+                {(form.promoBuy || form.promoFree) && (
+                  <button
+                    type="button"
+                    onClick={() => setForm((f) => ({ ...f, promoBuy: "", promoFree: "", promoFreeItemId: null }))}
+                    className="text-xs font-medium text-accent-text hover:underline"
+                  >
+                    Remove offer
+                  </button>
+                )}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-fg-2">
+                Buy
+                <input
+                  aria-label="Offer: buy quantity"
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={form.promoBuy}
+                  onChange={(e) => set("promoBuy", e.target.value)}
+                  className="w-16 rounded-xl border border-line-strong px-2 py-2 text-sm"
+                />
+                get
+                <input
+                  aria-label="Offer: free quantity"
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={form.promoFree}
+                  onChange={(e) => set("promoFree", e.target.value)}
+                  className="w-16 rounded-xl border border-line-strong px-2 py-2 text-sm"
+                />
+                free of
+                <select
+                  aria-label="Offer: free item"
+                  value={form.promoFreeItemId ?? ""}
+                  onChange={(e) => set("promoFreeItemId", e.target.value ? Number(e.target.value) : null)}
+                  className="min-w-0 flex-1 rounded-xl border border-line-strong px-3 py-2 pr-8 text-sm"
+                >
+                  <option value="">the same item</option>
+                  {allItems
+                    .filter((i) => i.id !== item?.id && !i.soldByAmount && i.isActive)
+                    .map((i) => (
+                      <option key={i.id} value={i.id}>
+                        {i.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <p className="mt-1 text-xs text-fg-muted">
+                Applied automatically on the billing screen, as an extra discount on the free items.
+              </p>
+            </div>
           )}
 
           {isRestaurant && toppingGroups.length > 0 && (

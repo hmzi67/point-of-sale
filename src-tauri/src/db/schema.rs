@@ -290,6 +290,10 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("categories", "is_topping", "INTEGER NOT NULL DEFAULT 0 CHECK (is_topping IN (0, 1))"),
     // The topping group offered when this item is added to a cart.
     ("items", "topping_category_id", "INTEGER REFERENCES categories (id) ON DELETE SET NULL"),
+    // "Buy X get Y free" offer on the item (`db::promotions`).
+    ("items", "promo_buy_qty", "REAL"),
+    ("items", "promo_free_qty", "REAL"),
+    ("items", "promo_free_item_id", "INTEGER REFERENCES items (id) ON DELETE SET NULL"),
     ("sales", "order_no", "INTEGER"),
     ("table_orders", "cart_json", "TEXT"),
     ("app_config", "working_days_per_month", "INTEGER NOT NULL DEFAULT 26"),
@@ -472,6 +476,10 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("items", "discount_percent", "REAL NOT NULL DEFAULT 0 CHECK (discount_percent >= 0 AND discount_percent <= 100)"),
     // A deal (bundle) — see schema.sql's `deal_items`.
     ("items", "is_deal", "INTEGER NOT NULL DEFAULT 0 CHECK (is_deal IN (0, 1))"),
+    // Time-limited deals: weekday bitmask (Mon=1 .. Sun=64; NULL/0 = every day) and a daily "HH:MM" window.
+    ("items", "deal_days", "INTEGER"),
+    ("items", "deal_time_from", "TEXT"),
+    ("items", "deal_time_to", "TEXT"),
     ("supplier_payments", "bank_account_id", "INTEGER REFERENCES bank_accounts (id) ON DELETE SET NULL"),
     // Set once this counter has re-read the business after learning the
     // tables above (see `workspace::local::queue_upgrades`).

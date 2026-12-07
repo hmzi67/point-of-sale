@@ -337,6 +337,10 @@ fn local_record_count(conn: &Connection) -> Result<i64, rusqlite::Error> {
 /// of the licence's business. Nothing local changes yet beyond remembering
 /// the connection; the next step is `upload` or `download`.
 pub async fn connect(app: &AppHandle, counter_name: Option<String>) -> Result<ConnectOutcome, String> {
+    // One registration at a time: each one issues a new token and cancels the
+    // last, so two at once (a double click, two screens) would leave one
+    // caller holding a token the server no longer knows.
+    let _guard = SetupGuard::take()?;
     let db = app.state::<Db>();
     let license = app.state::<LicenseRuntime>();
     let license_key = db

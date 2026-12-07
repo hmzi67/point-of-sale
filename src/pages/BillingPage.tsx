@@ -31,7 +31,7 @@ import { useModuleEnabled } from "../hooks/useModules";
 import { createSale } from "../services/billingService";
 import { getOrder, listActiveOrders, payOrder, transitionOrder } from "../services/ordersService";
 import { getCategories, getItems, listDeals } from "../services/inventoryService";
-import { dealSummary } from "../utils/deals";
+import { dealSummary, isDealAvailable } from "../utils/deals";
 import { useAppConfig, useIsRestaurant } from "../hooks/useAppConfig";
 import { useBillingStore, useShiftStore } from "../store";
 import { IS_ANDROID } from "../services/platform";
@@ -41,6 +41,7 @@ import { decimalToMinor, formatMinor } from "../utils/format";
 import { reportWarning } from "../services/logService";
 import type { Category, Item, Sale } from "../types";
 import { runAction } from "../utils/runAction";
+import { keepUnchanged } from "../utils/keepUnchanged";
 import { DEFAULT_PREP_MINUTES, isDeliveryOrder } from "../utils/orderType";
 
 export function BillingPage() {
@@ -61,7 +62,14 @@ export function BillingPage() {
   }, [shiftsEnabled, loadShift]);
 
   // --- Item browsing (grid + category pills) --------------------------------
-  const [items, setItems] = useState<Item[]>([]);
+  const [allItems, setItems] = useState<Item[]>([]);
+  // Re-checked every minute so a happy hour starts and ends without a reload.
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const items = allItems.filter((item) => isDealAvailable(item, now));
   const [categories, setCategories] = useState<Category[]>([]);
   /** Deal id → "1× Burger, 2× Fries", shown on the deal's card. */
   const [dealSummaries, setDealSummaries] = useState<Map<number, string>>(new Map());
@@ -87,7 +95,7 @@ export function BillingPage() {
     setLoadError(null);
     Promise.all([getItems({}), getCategories(), listDeals().catch(() => [])])
       .then(([loadedItems, loadedCategories, loadedDeals]) => {
-        setItems(loadedItems);
+        setItems((prev) => keepUnchanged(prev, loadedItems));
         setCategories(loadedCategories);
         setDealSummaries(new Map(loadedDeals.map((deal) => [deal.id, dealSummary(deal)])));
       })
@@ -109,7 +117,7 @@ export function BillingPage() {
   const menuItems = items.filter((item) => !item.isTopping);
   const menuCategories = categories.filter((category) => !category.isTopping && category.isActive);
   const visibleItems = isSearching
-    ? searchResults
+    ? searchResults.filter((item) => isDealAvailable(item, now))
     : selectedCategoryId === null
       ? menuItems
       : selectedCategoryId === "best-seller"
@@ -128,6 +136,12 @@ export function BillingPage() {
   const paymentMethod = useBillingStore((state) => state.paymentMethod);
   const tableId = useBillingStore((state) => state.tableId);
   const clearCart = useBillingStore((state) => state.clearCart);
+  const cartNotice = useBillingStore((state) => state.notice);
+  useEffect(() => {
+    if (!cartNotice) return;
+    const timer = setTimeout(() => useBillingStore.getState().setNotice(null), 4000);
+    return () => clearTimeout(timer);
+  }, [cartNotice]);
   const updateLine = useBillingStore((state) => state.updateLine);
   const amountEntryItem = useBillingStore((state) => state.amountEntryItem);
   const toppingPicker = useBillingStore((state) => state.toppingPicker);
@@ -339,7 +353,7 @@ export function BillingPage() {
       }
       clearCart();
       setIsCartOpen(false);
-      loadCatalog(); // stock just changed — the grid should reflect it
+      loadCatalog(true); // stock just changed — refresh quietly, no skeleton flash between orders
       reloadBestSellers(); // this sale may have moved the best-sellers ranking
       void refreshActiveOrdersCount();
     });
@@ -373,7 +387,7 @@ export function BillingPage() {
           onShiftClick={() => setShiftStage("choose")}
         />
         {IS_ANDROID ? (
-          <MobileCategoryChips categories={menuCategories} selected={selectedCategoryId} onSelect={setSelectedCategoryId} hasDeals={dealSummaries.size > 0} />
+          <MobileCategoryChips categories={menuCategories} selected={selectedCategoryId} onSelect={setSelectedCategoryId} hasDeals={items.some((item) => item.isDeal)} />
         ) : (
           <CategoryPills
             categories={menuCategories}
@@ -389,6 +403,7 @@ export function BillingPage() {
           }}
         />
 
+        {cartNotice && <p role="alert" className="rounded-2xl bg-warning-soft px-4 py-2.5 text-sm text-warning-text">{cartNotice}</p>}
         {loadError && <p className="rounded-2xl bg-danger-soft px-4 py-2.5 text-sm text-danger-text">{loadError}</p>}
         {notice && <p className="rounded-2xl bg-success-soft px-4 py-2.5 text-sm text-success-text">{notice}</p>}
 
@@ -513,10 +528,16 @@ export function BillingPage() {
               onToggle={() => setServiceWaived(!serviceWaived)}
             />
           )}
-          {totals.discountMinor > 0 && (
+          {totals.manualDiscountMinor > 0 && (
             <div className="flex justify-between text-success-text">
               <dt>Discount</dt>
-              <dd>-{formatMinor(totals.discountMinor, config.currency)}</dd>
+              <dd>-{formatMinor(totals.manualDiscountMinor, config.currency)}</dd>
+            </div>
+          )}
+          {totals.promoMinor > 0 && (
+            <div className="flex justify-between text-success-text">
+              <dt>Offer</dt>
+              <dd>-{formatMinor(totals.promoMinor, config.currency)}</dd>
             </div>
           )}
           {totals.deliveryChargeMinor > 0 && (
@@ -675,7 +696,7 @@ export function BillingPage() {
         <HoldOrderModal
           currency={config.currency}
           totalMinor={totals.totalMinor}
-          discountMinor={totals.discountMinor}
+          discountMinor={totals.manualDiscountMinor}
           onClose={() => setShowHoldModal(false)}
           onOrderHeld={(order, printError) => {
             setNotice(`Order #${order.orderNo} held (${order.estimatedPrepMinutes}m target). Cart cleared.`);

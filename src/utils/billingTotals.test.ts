@@ -19,13 +19,16 @@ function line(priceMinor: number, qty: number): CartEntry {
     listPriceMinor: priceMinor,
     discountPercent: 0,
     isDeal: false,
+    promoBuyQty: null,
+    promoFreeQty: null,
+    promoFreeItemId: null,
   };
 }
 
 describe("computeCartTotals", () => {
   it("sums lines and returns whole minor units with no discount or tax", () => {
     const totals = computeCartTotals([line(8000, 2), line(5000, 1)], "flat", 0, 0);
-    expect(totals).toEqual({ subtotalMinor: 21000, discountMinor: 0, taxMinor: 0, taxableMinor: 21000, serviceChargeMinor: 0, deliveryChargeMinor: 0, totalMinor: 21000 });
+    expect(totals).toEqual({ subtotalMinor: 21000, discountMinor: 0, manualDiscountMinor: 0, promoMinor: 0, taxMinor: 0, taxableMinor: 21000, serviceChargeMinor: 0, deliveryChargeMinor: 0, totalMinor: 21000 });
   });
 
   it("rounds each line like the Rust side, so a fractional qty never leaves a fraction", () => {
@@ -103,5 +106,31 @@ describe("sellPriceMinor", () => {
     expect(sellPriceMinor(999, 12.5)).toBe(874); // 124.875 off rounds to 125
     expect(sellPriceMinor(8000, 0)).toBe(8000);
     expect(sellPriceMinor(8000, 100)).toBe(0);
+  });
+});
+
+describe("computeCartTotals with a buy-X-get-Y-free offer", () => {
+  const offer = { promoBuyQty: 2, promoFreeQty: 1, promoFreeItemId: null };
+  const pizza = (qty: number) => ({ ...line(1000, qty), itemId: 1, ...offer });
+
+  it("takes the free unit off as an extra discount, before tax", () => {
+    const t = computeCartTotals([pizza(3)], "flat", 0, 10);
+    expect([t.promoMinor, t.discountMinor, t.taxableMinor, t.taxMinor]).toEqual([1000, 1000, 2000, 200]);
+  });
+
+  it("adds to the manual discount and reports it separately", () => {
+    const t = computeCartTotals([pizza(3)], "flat", 5, 0);
+    expect([t.promoMinor, t.manualDiscountMinor, t.discountMinor, t.totalMinor]).toEqual([1000, 500, 1500, 1500]);
+  });
+
+  it("never discounts past the subtotal", () => {
+    const t = computeCartTotals([pizza(3)], "flat", 100, 0);
+    expect([t.manualDiscountMinor, t.discountMinor, t.totalMinor]).toEqual([2000, 3000, 0]);
+  });
+
+  it("gives a different item free", () => {
+    const burger = { ...line(800, 2), itemId: 1, promoBuyQty: 2, promoFreeQty: 1, promoFreeItemId: 2 };
+    const cola = { ...line(300, 1), itemId: 2 };
+    expect(computeCartTotals([burger, cola], "flat", 0, 0).promoMinor).toBe(300);
   });
 });

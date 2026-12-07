@@ -1,5 +1,8 @@
 import { useMemo } from "react";
 import type { LucideIcon } from "lucide-react";
+import { Gift } from "lucide-react";
+import { useAuthStore } from "../store";
+import { isModuleReadOnlyFor } from "../utils/permissions";
 import { useModules } from "./useModules";
 
 export interface NavEntry {
@@ -22,6 +25,7 @@ export interface NavEntry {
  */
 export function useNavItems() {
   const { visibleModules, isLoaded } = useModules();
+  const role = useAuthStore((state) => state.user?.role ?? "cashier");
 
   const items = useMemo<NavEntry[]>(() => {
     const list: NavEntry[] = visibleModules.map((module) => ({
@@ -32,8 +36,13 @@ export function useNavItems() {
       end: module.nav.path === "/",
       locked: !module.entitled,
     }));
+    // A shortcut into Inventory's Deals tool, for whoever may edit Inventory.
+    const at = list.findIndex((entry) => entry.key === "inventory" && !entry.locked);
+    if (at >= 0 && !isModuleReadOnlyFor(role, "inventory")) {
+      list.splice(at + 1, 0, { key: "deals", path: "/inventory?tool=deals", label: "Deals", icon: Gift, end: false, locked: false });
+    }
     return list;
-  }, [visibleModules]);
+  }, [visibleModules, role]);
 
   return { items, isLoaded };
 }

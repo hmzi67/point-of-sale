@@ -1,4 +1,4 @@
-import type { Refund, RefundableSale, RefundLineInput } from "../types";
+import type { Refund, RefundableSale, RefundLineInput, SaleRef } from "../types";
 import { call } from "./tauriClient";
 
 /** The original sale plus, per line, how much of it is still refundable. */
@@ -21,4 +21,14 @@ export function getRefund(refundId: number): Promise<Refund> {
 /** Prints the "Refund Details" receipt on this installation's configured thermal printer (see `billingService.printReceiptThermal`). */
 export function printRefundThermal(refundId: number): Promise<void> {
   return call<void>("refunds_print_thermal", { refundId });
+}
+
+/** Every refund already made on a sale, newest first. */
+export function listRefundsForSale(saleId: number): Promise<Refund[]> {
+  return call<Refund[]>("refunds_list_for_sale", { saleId });
+}
+
+/** Finds sales by receipt number (C2-12), sale/order number or YYYY-MM-DD; empty = most recent. */
+export function findSalesForRefund(query: string, limit = 30): Promise<SaleRef[]> {
+  return call<SaleRef[]>("refunds_find_sales", { query, limit });
 }
